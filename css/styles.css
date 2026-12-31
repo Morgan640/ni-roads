@@ -107,49 +107,144 @@ html, body {
 .leaflet-pane.leaflet-ni-player-pane { z-index: 455; }
 .leaflet-pane.leaflet-popup-pane { z-index: 700; }
 
-/* Player Location Marker */
+/* Animated Moving Explorer Character Marker */
 .player-marker-wrap {
   position: relative;
-  width: 34px;
-  height: 34px;
+  width: 48px;
+  height: 48px;
   display: grid;
   place-items: center;
+  pointer-events: none;
 }
 
 .player-pulse {
   position: absolute;
-  width: 32px;
-  height: 32px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   background: rgba(239, 68, 68, 0.28);
-  animation: playerPulse 2.2s ease-out infinite;
+  animation: playerPulse 2s ease-out infinite;
 }
 
-.player-arrow {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: #ffffff;
-  border: 3px solid var(--road-red);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.55);
-  position: relative;
-  transition: transform 0.18s linear;
+.player-cone {
+  position: absolute;
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  transition: transform 0.16s linear;
 }
 
-.player-arrow::after {
+.player-cone::before {
   content: '';
   position: absolute;
-  top: -8px;
-  left: 50%;
-  transform: translateX(-50%);
-  border-left: 5px solid transparent;
-  border-right: 5px solid transparent;
-  border-bottom: 8px solid var(--road-red);
+  top: -12px;
+  width: 0;
+  height: 0;
+  border-left: 11px solid transparent;
+  border-right: 11px solid transparent;
+  border-bottom: 24px solid rgba(239, 68, 68, 0.34);
+  filter: blur(1px);
+}
+
+.player-character {
+  position: relative;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.6));
+  animation: charIdle 2.2s ease-in-out infinite;
+}
+
+.player-character.walking {
+  animation: charWalk 0.42s ease-in-out infinite;
+}
+
+.player-character.walking .char-leg-l {
+  transform-origin: 13px 22px;
+  animation: legSwingL 0.42s ease-in-out infinite;
+}
+
+.player-character.walking .char-leg-r {
+  transform-origin: 19px 22px;
+  animation: legSwingR 0.42s ease-in-out infinite;
+}
+
+.player-character.walking .char-arm-l {
+  transform-origin: 10px 14px;
+  animation: legSwingR 0.42s ease-in-out infinite;
+}
+
+.player-character.walking .char-arm-r {
+  transform-origin: 22px 14px;
+  animation: legSwingL 0.42s ease-in-out infinite;
+}
+
+@keyframes charIdle {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.5px); }
+}
+
+@keyframes charWalk {
+  0%, 100% { transform: translateY(0) scale(1.03); }
+  50% { transform: translateY(-3.5px) scale(1.06); }
+}
+
+@keyframes legSwingL {
+  0%, 100% { transform: rotate(-22deg); }
+  50% { transform: rotate(22deg); }
+}
+
+@keyframes legSwingR {
+  0%, 100% { transform: rotate(22deg); }
+  50% { transform: rotate(-22deg); }
 }
 
 @keyframes playerPulse {
   0% { transform: scale(0.65); opacity: 0.9; }
-  100% { transform: scale(1.9); opacity: 0; }
+  100% { transform: scale(1.85); opacity: 0; }
+}
+
+/* Zoom In / Out Stack */
+.zoom-stack {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  box-shadow: var(--shadow-hud);
+}
+
+.zoom-btn {
+  width: 40px;
+  height: 36px;
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s ease;
+}
+
+.zoom-btn:first-child {
+  border-bottom: 1px solid var(--border);
+}
+
+.zoom-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.zoom-btn:active {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 /* Landmark Markers */

@@ -77,8 +77,8 @@ export class FogOfWar {
     // 1. Paint matte grey fog of war covering the whole viewport
     ctx.globalCompositeOperation = 'source-over';
     const grad = ctx.createRadialGradient(w * 0.5, h * 0.45, w * 0.1, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-    grad.addColorStop(0, `rgba(26, 30, 36, ${this.opacity})`);
-    grad.addColorStop(1, `rgba(14, 17, 22, ${Math.min(0.96, this.opacity + 0.1)})`);
+    grad.addColorStop(0, `rgba(28, 33, 41, ${this.opacity})`);
+    grad.addColorStop(1, `rgba(18, 22, 28, ${Math.min(0.90, this.opacity + 0.08)})`);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
@@ -87,14 +87,15 @@ export class FogOfWar {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const refLat = 54.65;
-    const corridorPx = Math.max(18, this._metersToPixels(this.defaultRadiusMeters * 1.45, refLat));
+    const refLat = 54.8645;
+    const corridorPx = Math.max(12, this._metersToPixels(this.defaultRadiusMeters * 1.15, refLat));
 
     if (this.completedPolylines.length > 0) {
       // Soft outer feathered pass
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
-      ctx.lineWidth = corridorPx * 2.15;
+      ctx.lineWidth = corridorPx * 2.1;
       for (const coords of this.completedPolylines) {
+        if (!coords || coords.length < 2) continue;
         this._tracePolyline(ctx, coords);
         ctx.stroke();
       }
@@ -102,6 +103,7 @@ export class FogOfWar {
       ctx.strokeStyle = 'rgba(0, 0, 0, 1)';
       ctx.lineWidth = corridorPx * 1.25;
       for (const coords of this.completedPolylines) {
+        if (!coords || coords.length < 2) continue;
         this._tracePolyline(ctx, coords);
         ctx.stroke();
       }
@@ -114,12 +116,12 @@ export class FogOfWar {
       const lng = pt[1];
       const radiusM = pt[2] || this.defaultRadiusMeters;
       const p = this.map.latLngToContainerPoint([lat, lng]);
-      const rPx = Math.max(22, this._metersToPixels(radiusM, lat));
+      const rPx = Math.max(14, this._metersToPixels(radiusM, lat));
 
       // Skip if completely offscreen
       if (p.x + rPx < 0 || p.x - rPx > w || p.y + rPx < 0 || p.y - rPx > h) continue;
 
-      const hole = ctx.createRadialGradient(p.x, p.y, rPx * 0.28, p.x, p.y, rPx);
+      const hole = ctx.createRadialGradient(p.x, p.y, rPx * 0.25, p.x, p.y, rPx);
       hole.addColorStop(0, 'rgba(0, 0, 0, 1)');
       hole.addColorStop(0.62, 'rgba(0, 0, 0, 0.85)');
       hole.addColorStop(1, 'rgba(0, 0, 0, 0)');

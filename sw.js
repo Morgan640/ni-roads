@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ni-roads-v2';
+const CACHE_NAME = 'ni-roads-v3';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -7,6 +7,7 @@ const STATIC_ASSETS = [
   './js/app.js',
   './js/audio.js',
   './js/fog.js',
+  './js/overpass.js',
   './js/weather.js',
   './js/sensors.js',
   './js/storage.js',
@@ -36,13 +37,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Keep live weather always fresh from network
-  if (url.hostname.includes('open-meteo.com')) {
+  // Keep live weather & Overpass API fresh from network
+  if (url.hostname.includes('open-meteo.com') || url.hostname.includes('overpass')) {
     event.respondWith(fetch(request).catch(() => caches.match(request)));
     return;
   }
 
-  // Cache-first for app shell & static assets
   event.respondWith(
     caches.match(request).then((cached) => {
       if (cached) return cached;

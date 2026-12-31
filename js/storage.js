@@ -4,7 +4,7 @@
  * achievements, streaks, XP, and user settings to localStorage.
  */
 
-const STORAGE_KEY = 'ni_roads_state_v1';
+const STORAGE_KEY = 'ballymena_roads_state_v2';
 
 export const DEFAULT_SETTINGS = {
   soundEnabled: true,
@@ -12,11 +12,13 @@ export const DEFAULT_SETTINGS = {
   batterySaverAuto: true,
   weatherEffects: true,
   weatherOverride: 'live', // 'live' | 'clear' | 'drizzle' | 'rain' | 'heavy_rain' | 'thunder' | 'snow' | 'fog'
-  fogOpacity: 0.78,
-  revealRadiusMeters: 2800, // Wide enough to clearly reveal surrounding landscape on NI map
+  fogOpacity: 0.62,
+  revealRadiusMeters: 90,   // Street-level reveal halo around character
+  gpsToleranceMeters: 30,   // Wiggle room for walking on a pavement / slight GPS drift
+  completionThreshold: 0.9, // 90% travelled completes the road
   roadColor: '#ef4444',
-  units: 'km', // 'km' | 'mi'
-  simSpeed: 1.5, // multiplier for Demo Drive
+  units: 'km',              // 'km' | 'mi'
+  simSpeed: 1.2,            // multiplier for Demo Drive
   followPlayer: true
 };
 

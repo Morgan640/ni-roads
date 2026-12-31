@@ -1,21 +1,32 @@
 /**
- * NI Roads — Main Application Controller
- * Ties together Leaflet map, Fog of War canvas, Red road highlights,
- * Web Audio chimes, celebration FX, Weather overlay, Compass, GPS,
- * Upside-down OLED Battery Saver, Demo Drive simulator, Achievements & Settings.
+ * Ballymena Roads — Main Application Controller
+ * Covers ALL roads in Ballymena, Broughshane & Ahoghill (loaded from OpenStreetMap Overpass API
+ * with instant offline fallback & local caching).
+ * - 90% completion threshold with ~18m interpolated sample points
+ * - 30m pavement wiggle room (configurable) for walking on pavements / GPS drift
+ * - Animated moving explorer character + GPS accuracy circle
+ * - Zoom in/out buttons + auto-center on player character while moving
+ * - Fog of War canvas, red road highlights, Web Audio chimes, compass, weather & OLED saver
  */
 
 import {
-  NI_CENTER,
-  NI_BOUNDS,
-  NI_ROADS,
-  NI_LANDMARKS,
+  AREA_CENTER,
+  AREA_BOUNDS,
+  AREAS,
+  FALLBACK_ROADS,
+  LOCAL_LANDMARKS,
   ACHIEVEMENTS,
   DEMO_ROUTES,
-  COUNTIES,
   ROAD_CATEGORIES,
   RANKS
 } from './data/ni-roads.js';
+import {
+  loadCachedRoads,
+  isCacheFresh,
+  clearCachedRoads,
+  fetchAllLocalRoads,
+  buildRoadSamples
+} from './overpass.js';
 import { soundEngine } from './audio.js';
 import { FogOfWar } from './fog.js';
 import { WeatherEngine, WEATHER_MODES } from './weather.js';
@@ -32,7 +43,11 @@ import {
 
 // ── State ────────────────────────────────────────────────────────────────────
 let state = loadState();
-ensureDailyChallenge(state, NI_ROADS);
+let ROADS = [...FALLBACK_ROADS];
+let roadSamples = new Map(); // roadId -> [[lat, lng], ...]
+let roadSourceLabel = 'Starter roads';
+
+ensureDailyChallenge(state, ROADS);
 saveState(state);
 
 let map;
@@ -43,13 +58,19 @@ let roadLayers = new Map();
 let roadProgressLayers = new Map();
 let landmarkMarkers = new Map();
 let playerMarker = null;
+let accuracyCircle = null;
 let currentHeading = 0;
+let isPlayerMoving = false;
+let movingIdleTimer = null;
 let activeDrawerTab = 'stats';
 let roadsFilter = 'all';
+let roadsAreaFilter = 'all';
 let roadsSearch = '';
 let hasNewBadge = false;
 let batterySaverActive = false;
 let saverClockInterval = null;
+let followPlayer = state.settings.followPlayer !== false;
+let lastDemoCheckPos = null;
 
 // Demo drive state
 let simActive = false;
@@ -59,7 +80,6 @@ let simRoadIndex = 0;
 let simSegIndex = 0;
 let simSegT = 0;
 let simLastFrame = 0;
-let simCurrentCoords = null;
 
 // Celebration FX canvas
 const fxCanvas = document.getElementById('fx-canvas');
@@ -73,9 +93,9 @@ const $ = (id) => document.getElementById(id);
 
 function formatDist(km) {
   if (state.settings.units === 'mi') {
-    return `${(km * 0.621371).toFixed(1)} mi`;
+    return `${(km * 0.621371).toFixed(2)} mi`;
   }
-  return `${km.toFixed(1)} km`;
+  return km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(2)} km`;
 }
 
 function vibrate(pattern) {
@@ -95,6 +115,31 @@ function getRank(xp) {
     }
   }
   return { current, next };
+}
+
+function getRoadSegments(road) {
+  if (road.segments && road.segments.length) return road.segments;
+  return [road.coords];
+}
+
+function rebuildSampleCache() {
+  roadSamples.clear();
+  for (const road of ROADS) {
+    roadSamples.set(road.id, buildRoadSamples(road, 18));
+  }
+}
+
+function getCompletionThreshold() {
+  return typeof state.settings.completionThreshold === 'number'
+    ? state.settings.completionThreshold
+    : 0.9;
+}
+
+function getGpsToleranceKm() {
+  const m = typeof state.settings.gpsToleranceMeters === 'number'
+    ? state.settings.gpsToleranceMeters
+    : 30;
+  return m / 1000;
 }
 
 function weatherIconSvg(condition) {
@@ -119,21 +164,21 @@ function weatherIconSvg(condition) {
 // ── Init Map ─────────────────────────────────────────────────────────────────
 function initMap() {
   map = L.map('map', {
-    center: NI_CENTER,
-    zoom: 9,
-    minZoom: 7,
-    maxZoom: 17,
+    center: AREA_CENTER,
+    zoom: 14,
+    minZoom: 11,
+    maxZoom: 19,
     zoomControl: false,
     preferCanvas: true
   });
 
-  // Free OpenStreetMap tiles (no API key required) so cleared areas show rich NI roads & terrain
+  // Free OpenStreetMap tiles (no API key required) — visible beneath the soft fog
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19
   }).addTo(map);
 
-  // Custom panes so travelled red roads & player sit crisply above Fog of War
+  // Custom panes so travelled red roads & moving character sit crisply ABOVE fog
   map.createPane('ni-roads-pane');
   map.createPane('ni-player-pane');
   map.getPane('ni-roads-pane').classList.add('leaflet-ni-roads-pane');
@@ -143,41 +188,60 @@ function initMap() {
   fog.setOpacity(state.settings.fogOpacity);
   fog.setDefaultRadius(state.settings.revealRadiusMeters);
 
-  // Apply saved road color CSS variable
   document.documentElement.style.setProperty('--road-red', state.settings.roadColor);
 
+  // Pause auto-follow if the user manually pans/drags the map to look around
+  map.on('dragstart', () => {
+    if (followPlayer) {
+      followPlayer = false;
+      $('recenter-btn').classList.remove('active');
+    }
+  });
+
+  rebuildSampleCache();
   renderRoads();
   renderLandmarks();
   syncFogData();
 
-  if (state.lastPosition) {
-    setPlayerMarker(state.lastPosition[0], state.lastPosition[1], 0);
-  }
+  // Start character right in Ballymena town centre if no previous GPS position
+  const startPos = state.lastPosition && distanceKm(state.lastPosition, AREA_CENTER) < 15
+    ? state.lastPosition
+    : [54.8642, -6.2775];
+  setPlayerMarker(startPos[0], startPos[1], 0, false);
 
-  // Fit NI cleanly on first load
-  map.fitBounds(NI_BOUNDS, { padding: [36, 36] });
+  // Frame Ballymena, Broughshane & Ahoghill cleanly
+  map.fitBounds(AREA_BOUNDS, { padding: [28, 28] });
+}
+
+function clearRoadLayers() {
+  for (const lyr of roadLayers.values()) map.removeLayer(lyr);
+  for (const lyr of roadProgressLayers.values()) map.removeLayer(lyr);
+  roadLayers.clear();
+  roadProgressLayers.clear();
 }
 
 function renderRoads() {
-  for (const road of NI_ROADS) {
-    const isDone = state.completedRoads.includes(road.id);
-    const meta = ROAD_CATEGORIES[road.category] || ROAD_CATEGORIES.trunk;
+  clearRoadLayers();
+  const thresholdPct = Math.round(getCompletionThreshold() * 100);
 
-    // Subtle hint line underneath fog
-    const baseLine = L.polyline(road.coords, {
-      color: isDone ? state.settings.roadColor : 'rgba(210, 220, 232, 0.32)',
-      weight: isDone ? meta.weight + 1 : 2.2,
-      opacity: isDone ? 0.96 : 0.72,
-      dashArray: isDone ? null : '5 7',
+  for (const road of ROADS) {
+    const isDone = state.completedRoads.includes(road.id);
+    const meta = ROAD_CATEGORIES[road.category] || ROAD_CATEGORIES.residential;
+    const segments = getRoadSegments(road);
+
+    const baseLine = L.polyline(segments, {
+      color: isDone ? state.settings.roadColor : 'rgba(220, 228, 238, 0.28)',
+      weight: isDone ? meta.weight + 1 : 2.1,
+      opacity: isDone ? 0.96 : 0.65,
+      dashArray: isDone ? null : '4 6',
       lineCap: 'round',
       lineJoin: 'round',
       pane: isDone ? 'ni-roads-pane' : 'overlayPane'
     }).addTo(map);
 
-    baseLine.bindPopup(() => buildRoadPopup(road));
+    baseLine.bindPopup(() => buildRoadPopup(road, thresholdPct));
     roadLayers.set(road.id, baseLine);
 
-    // Partial progress red overlay line for roads currently in progress
     const partialLine = L.polyline([], {
       color: state.settings.roadColor,
       weight: meta.weight,
@@ -190,22 +254,24 @@ function renderRoads() {
   }
 }
 
-function buildRoadPopup(road) {
+function buildRoadPopup(road, thresholdPct = Math.round(getCompletionThreshold() * 100)) {
   const isDone = state.completedRoads.includes(road.id);
+  const samples = roadSamples.get(road.id) || road.coords;
   const visited = state.roadProgress[road.id] || [];
-  const pct = isDone ? 100 : Math.round((visited.length / road.coords.length) * 100);
+  const pct = isDone ? 100 : Math.min(99, Math.round((visited.length / Math.max(1, samples.length)) * 100));
+
   const div = document.createElement('div');
-  div.style.cssText = 'font-family:Inter,sans-serif;min-width:170px;';
+  div.style.cssText = 'font-family:Inter,sans-serif;min-width:178px;';
   div.innerHTML = `
-    <div style="font-size:11px;font-weight:700;color:${isDone ? '#dc2626' : '#64748b'};text-transform:uppercase;letter-spacing:0.05em;">
-      ${road.code} · ${road.county}
+    <div style="font-size:10.5px;font-weight:700;color:${isDone ? '#dc2626' : '#64748b'};text-transform:uppercase;letter-spacing:0.05em;">
+      ${road.code} · ${road.area}
     </div>
     <div style="font-size:13.5px;font-weight:700;color:#0f172a;margin:2px 0 4px;">${road.name}</div>
     <div style="font-size:11.5px;color:#475569;margin-bottom:8px;">
-      ${formatDist(road.lengthKm)} · ${isDone ? 'Completed ✓' : `${pct}% explored`}
+      ${formatDist(road.lengthKm)} · ${isDone ? 'Completed ✓' : `${pct}% (completes at ${thresholdPct}%)`}
     </div>
     <button id="popup-drive-btn" style="width:100%;background:${state.settings.roadColor};color:#fff;border:none;border-radius:8px;padding:7px 10px;font-size:12px;font-weight:600;cursor:pointer;">
-      ${isDone ? 'Drive Again' : 'Simulate Drive'}
+      ${isDone ? 'Walk / Drive Again' : 'Simulate Travel'}
     </button>
   `;
   setTimeout(() => {
@@ -222,34 +288,11 @@ function buildRoadPopup(road) {
 
 function updateRoadStyles() {
   document.documentElement.style.setProperty('--road-red', state.settings.roadColor);
-  for (const road of NI_ROADS) {
-    const isDone = state.completedRoads.includes(road.id);
-    const meta = ROAD_CATEGORIES[road.category] || ROAD_CATEGORIES.trunk;
-    const oldLayer = roadLayers.get(road.id);
-    if (oldLayer) map.removeLayer(oldLayer);
-
-    const newLayer = L.polyline(road.coords, {
-      color: isDone ? state.settings.roadColor : 'rgba(210, 220, 232, 0.32)',
-      weight: isDone ? meta.weight + 1 : 2.2,
-      opacity: isDone ? 0.96 : 0.72,
-      dashArray: isDone ? null : '5 7',
-      lineCap: 'round',
-      lineJoin: 'round',
-      pane: isDone ? 'ni-roads-pane' : 'overlayPane'
-    }).addTo(map);
-    newLayer.bindPopup(() => buildRoadPopup(road));
-    roadLayers.set(road.id, newLayer);
-
-    const partial = roadProgressLayers.get(road.id);
-    if (partial) {
-      partial.setStyle({ color: state.settings.roadColor });
-      if (isDone) partial.setLatLngs([]);
-    }
-  }
+  renderRoads();
 }
 
 function renderLandmarks() {
-  for (const lm of NI_LANDMARKS) {
+  for (const lm of LOCAL_LANDMARKS) {
     const discovered = state.discoveredLandmarks.includes(lm.id);
     const icon = L.divIcon({
       className: '',
@@ -265,9 +308,9 @@ function renderLandmarks() {
     marker.bindPopup(() => {
       const isFound = state.discoveredLandmarks.includes(lm.id);
       return `<div style="font-family:Inter,sans-serif;max-width:210px;">
-        <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#d97706;">${isFound ? 'Landmark Discovered' : 'Hidden Landmark'} · ${lm.county}</div>
+        <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#d97706;">${isFound ? 'Landmark Discovered' : 'Hidden Landmark'} · ${lm.area}</div>
         <div style="font-size:13.5px;font-weight:700;color:#0f172a;margin:2px 0 4px;">${isFound ? lm.name : 'Undiscovered Site'}</div>
-        <div style="font-size:11.5px;color:#475569;">${isFound ? lm.fact : 'Drive closer to lift the fog and reveal this landmark.'}</div>
+        <div style="font-size:11.5px;color:#475569;">${isFound ? lm.fact : 'Travel closer to lift the fog and reveal this local site.'}</div>
       </div>`;
     });
     landmarkMarkers.set(lm.id, marker);
@@ -275,30 +318,144 @@ function renderLandmarks() {
 }
 
 function syncFogData() {
-  const completedCoords = NI_ROADS
-    .filter((r) => state.completedRoads.includes(r.id))
-    .map((r) => r.coords);
-  fog.setData(state.revealedPoints, completedCoords);
+  const completedSegments = [];
+  for (const road of ROADS) {
+    if (state.completedRoads.includes(road.id)) {
+      for (const seg of getRoadSegments(road)) {
+        completedSegments.push(seg);
+      }
+    }
+  }
+  fog.setData(state.revealedPoints, completedSegments);
 }
 
-function setPlayerMarker(lat, lng, headingDeg) {
+/**
+ * Animated moving explorer character SVG showing exact GPS location & heading.
+ */
+function buildCharacterIcon(headingDeg, walking) {
+  const color = state.settings.roadColor || '#ef4444';
   const html = `
     <div class="player-marker-wrap">
       <span class="player-pulse"></span>
-      <span class="player-arrow" style="transform:rotate(${Math.round(headingDeg)}deg)"></span>
+      <span class="player-cone" style="transform:rotate(${Math.round(headingDeg)}deg)"></span>
+      <div class="player-character ${walking ? 'walking' : ''}">
+        <svg width="32" height="32" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <!-- Ground shadow -->
+          <ellipse cx="16" cy="28.5" rx="7" ry="2.6" fill="rgba(0,0,0,0.45)"/>
+          <!-- Legs -->
+          <line class="char-leg-l" x1="13" y1="21" x2="11.5" y2="27.5" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+          <line class="char-leg-r" x1="19" y1="21" x2="20.5" y2="27.5" stroke="#1e293b" stroke-width="3.2" stroke-linecap="round"/>
+          <!-- Arms -->
+          <line class="char-arm-l" x1="10.5" y1="14" x2="7" y2="19.5" stroke="${color}" stroke-width="3" stroke-linecap="round"/>
+          <line class="char-arm-r" x1="21.5" y1="14" x2="25" y2="19.5" stroke="${color}" stroke-width="3" stroke-linecap="round"/>
+          <!-- Backpack -->
+          <rect x="10.5" y="12.5" width="11" height="8" rx="3" fill="#334155" stroke="#fff" stroke-width="1"/>
+          <!-- Explorer jacket -->
+          <rect x="10.5" y="12" width="11" height="10" rx="4" fill="${color}" stroke="#ffffff" stroke-width="1.6"/>
+          <!-- Head -->
+          <circle cx="16" cy="7.5" r="4.8" fill="#fde68a" stroke="#ffffff" stroke-width="1.6"/>
+          <!-- Cap -->
+          <path d="M11.3 6.6C11.6 3.7 13.6 2.4 16 2.4C18.4 2.4 20.4 3.7 20.7 6.6Z" fill="#0f172a"/>
+        </svg>
+      </div>
     </div>`;
-  const icon = L.divIcon({
+  return L.divIcon({
     className: '',
     html,
-    iconSize: [34, 34],
-    iconAnchor: [17, 17]
+    iconSize: [48, 48],
+    iconAnchor: [24, 24]
   });
+}
 
+function setPlayerMarker(lat, lng, headingDeg, walking = false, accuracyMeters = null) {
+  const icon = buildCharacterIcon(headingDeg, walking);
   if (!playerMarker) {
     playerMarker = L.marker([lat, lng], { icon, pane: 'ni-player-pane' }).addTo(map);
   } else {
     playerMarker.setLatLng([lat, lng]);
     playerMarker.setIcon(icon);
+  }
+
+  // Show exact GPS accuracy ring around the character when live GPS provides it
+  if (typeof accuracyMeters === 'number' && accuracyMeters > 0) {
+    const clampedAcc = Math.min(accuracyMeters, 150);
+    if (!accuracyCircle) {
+      accuracyCircle = L.circle([lat, lng], {
+        radius: clampedAcc,
+        color: '#38bdf8',
+        weight: 1.5,
+        fillColor: '#38bdf8',
+        fillOpacity: 0.14,
+        pane: 'ni-roads-pane'
+      }).addTo(map);
+    } else {
+      accuracyCircle.setLatLng([lat, lng]);
+      accuracyCircle.setRadius(clampedAcc);
+    }
+  }
+}
+
+function markCharacterMoving() {
+  isPlayerMoving = true;
+  clearTimeout(movingIdleTimer);
+  movingIdleTimer = setTimeout(() => {
+    isPlayerMoving = false;
+    if (playerMarker) {
+      const ll = playerMarker.getLatLng();
+      setPlayerMarker(ll.lat, ll.lng, currentHeading, false);
+    }
+  }, 1600);
+}
+
+// ── Load ALL Real OSM Roads for Ballymena, Broughshane & Ahoghill ────────────
+async function loadLocalRoadsNetwork(forceRefresh = false) {
+  const cached = !forceRefresh ? loadCachedRoads() : null;
+  if (cached && cached.roads && cached.roads.length >= 40) {
+    ROADS = cached.roads;
+    roadSourceLabel = `OpenStreetMap (${ROADS.length} roads)`;
+    rebuildSampleCache();
+    ensureDailyChallenge(state, ROADS);
+    renderRoads();
+    syncFogData();
+    updateHudStats();
+    refreshDrawerIfOpen();
+    if (isCacheFresh(cached)) return;
+  }
+
+  if (!simActive && sensors?.watchId === null) {
+    $('active-road-name').textContent = 'Loading all Ballymena, Broughshane & Ahoghill roads…';
+  }
+
+  const fetched = await fetchAllLocalRoads((msg) => {
+    if (!simActive && sensors?.watchId === null) {
+      $('active-road-name').textContent = msg;
+    }
+  });
+
+  if (fetched && fetched.length >= 40) {
+    ROADS = fetched;
+    roadSourceLabel = `OpenStreetMap (${ROADS.length} roads)`;
+    rebuildSampleCache();
+    ensureDailyChallenge(state, ROADS);
+    renderRoads();
+    syncFogData();
+    updateHudStats();
+    refreshDrawerIfOpen();
+    showToast({
+      type: 'achievement',
+      icon: '🗺',
+      kicker: 'Full Map Loaded',
+      title: `${ROADS.length} real streets loaded`,
+      meta: 'Ballymena · Broughshane · Ahoghill'
+    });
+    if (!simActive) {
+      $('active-road-name').textContent = `Ready — ${ROADS.length} streets tracked across all 3 towns`;
+    }
+  } else if (!cached) {
+    roadSourceLabel = `Starter pack (${ROADS.length} roads — offline)`;
+    if (!simActive) {
+      $('active-road-name').textContent = 'Tap Demo Drive or enable GPS to start walking';
+    }
   }
 }
 
@@ -307,15 +464,11 @@ function updateCompass(headingDeg) {
   currentHeading = ((headingDeg % 360) + 360) % 360;
   const needle = $('compass-needle');
   const degEl = $('compass-deg');
-  if (needle) {
-    needle.style.transform = `rotate(${-currentHeading}deg)`;
-  }
-  if (degEl) {
-    degEl.textContent = `${String(Math.round(currentHeading)).padStart(3, '0')}°`;
-  }
+  if (needle) needle.style.transform = `rotate(${-currentHeading}deg)`;
+  if (degEl) degEl.textContent = `${String(Math.round(currentHeading)).padStart(3, '0')}°`;
 }
 
-// ── Celebration FX (Visual + Audible) ────────────────────────────────────────
+// ── Celebration FX ───────────────────────────────────────────────────────────
 function resizeFx() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   fxCanvas.width = Math.floor(window.innerWidth * dpr);
@@ -329,11 +482,9 @@ function triggerRoadCelebration(lat, lng) {
   const pt = map.latLngToContainerPoint([lat, lng]);
   const color = state.settings.roadColor || '#ef4444';
 
-  // Expanding ripple rings
   fxRipples.push({ x: pt.x, y: pt.y, r: 8, maxR: 135, alpha: 0.95, color });
   fxRipples.push({ x: pt.x, y: pt.y, r: 2, maxR: 85, alpha: 0.8, color: '#ffffff' });
 
-  // Crisp celebratory sparks
   const colors = [color, '#ffffff', '#fbbf24', '#34d399'];
   for (let i = 0; i < 28; i++) {
     const angle = (Math.PI * 2 * i) / 28 + Math.random() * 0.25;
@@ -414,51 +565,46 @@ function showToast({ type = 'road', icon = '✓', kicker, title, meta }) {
     </div>
   `;
   stack.appendChild(el);
-  if (stack.children.length > 3) {
-    stack.firstChild.remove();
-  }
+  if (stack.children.length > 3) stack.firstChild.remove();
   setTimeout(() => {
     el.classList.add('leaving');
     setTimeout(() => el.remove(), 280);
   }, 4200);
 }
 
-// ── Exploration & Progress Logic ─────────────────────────────────────────────
+// ── Exploration, 90% Completion & Pavement Wiggle Room ───────────────────────
 function addRevealPoint(lat, lng, radiusMeters = state.settings.revealRadiusMeters) {
   const pts = state.revealedPoints;
   const last = pts[pts.length - 1];
-  if (!last || distanceKm([last[0], last[1]], [lat, lng]) > 0.35) {
+  if (!last || distanceKm([last[0], last[1]], [lat, lng]) > 0.015) {
     pts.push([Number(lat.toFixed(5)), Number(lng.toFixed(5)), radiusMeters]);
     syncFogData();
   }
 }
 
 function checkLandmarks(lat, lng) {
-  const radiusKm = Math.max(2.5, state.settings.revealRadiusMeters / 1000);
-  for (const lm of NI_LANDMARKS) {
+  const radiusKm = Math.max(0.11, state.settings.revealRadiusMeters / 1000);
+  for (const lm of LOCAL_LANDMARKS) {
     if (state.discoveredLandmarks.includes(lm.id)) continue;
     const d = distanceKm([lat, lng], [lm.lat, lm.lng]);
     if (d <= radiusKm) {
       state.discoveredLandmarks.push(lm.id);
       state.xp += lm.xp;
       hasNewBadge = true;
-      const marker = landmarkMarkers.get(lm.id);
-      if (marker) {
-        marker.setIcon(L.divIcon({
-          className: '',
-          html: '<div class="landmark-dot discovered"></div>',
-          iconSize: [14, 14],
-          iconAnchor: [7, 7]
-        }));
-      }
+      landmarkMarkers.get(lm.id)?.setIcon(L.divIcon({
+        className: '',
+        html: '<div class="landmark-dot discovered"></div>',
+        iconSize: [14, 14],
+        iconAnchor: [7, 7]
+      }));
       soundEngine.playLandmarkDiscovered();
       vibrate([30, 40, 30]);
       showToast({
         type: 'landmark',
         icon: '★',
-        kicker: `Landmark Discovered · +${lm.xp} XP`,
+        kicker: `Landmark Found · +${lm.xp} XP`,
         title: lm.name,
-        meta: lm.county
+        meta: lm.area
       });
       checkAchievements();
     }
@@ -469,27 +615,26 @@ function completeRoad(road, celebrationCoords = null) {
   if (state.completedRoads.includes(road.id)) return;
 
   state.completedRoads.push(road.id);
-  const meta = ROAD_CATEGORIES[road.category] || ROAD_CATEGORIES.trunk;
+  const meta = ROAD_CATEGORIES[road.category] || ROAD_CATEGORIES.residential;
   let bonusXp = meta.xp;
 
   if (state.dailyChallengeRoadId === road.id && !state.dailyChallengeDone) {
     state.dailyChallengeDone = true;
-    bonusXp += 150;
+    bonusXp += 100;
   }
 
   state.xp += bonusXp;
   updateStreak(state);
 
-  if (weather.isRaining()) {
-    state.rainRoadCompleted = true;
+  if (weather.isRaining()) state.rainRoadCompleted = true;
+
+  // Reveal all points along the completed road
+  const samples = roadSamples.get(road.id) || road.coords;
+  for (let i = 0; i < samples.length; i += 2) {
+    state.revealedPoints.push([samples[i][0], samples[i][1], state.settings.revealRadiusMeters]);
   }
 
-  // Reveal all waypoints along completed road
-  for (const [lat, lng] of road.coords) {
-    state.revealedPoints.push([lat, lng, state.settings.revealRadiusMeters]);
-  }
-
-  const remaining = NI_ROADS.length - state.completedRoads.length;
+  const remaining = Math.max(0, ROADS.length - state.completedRoads.length);
   updateRoadStyles();
   syncFogData();
   updateHudStats();
@@ -503,8 +648,8 @@ function completeRoad(road, celebrationCoords = null) {
     type: 'road',
     icon: '🛣',
     kicker: `Road Complete · +${bonusXp} XP`,
-    title: `${road.code} — ${road.name}`,
-    meta: `${remaining} road${remaining === 1 ? '' : 's'} remaining in Northern Ireland`
+    title: road.name,
+    meta: `${road.area} · ${remaining} remaining`
   });
 
   hasNewBadge = true;
@@ -516,7 +661,7 @@ function completeRoad(road, celebrationCoords = null) {
 function processPositionMatch(lat, lng, speedKmh = 0, explicitRoadId = null) {
   if (state.lastPosition) {
     const stepKm = distanceKm(state.lastPosition, [lat, lng]);
-    if (stepKm > 0.01 && stepKm < 20) {
+    if (stepKm > 0.002 && stepKm < 5) {
       state.totalDistanceKm += stepKm;
     }
   }
@@ -525,55 +670,69 @@ function processPositionMatch(lat, lng, speedKmh = 0, explicitRoadId = null) {
   addRevealPoint(lat, lng);
   checkLandmarks(lat, lng);
 
-  // Check proximity to road waypoints
-  let nearestRoad = null;
-  let nearestPct = 0;
+  const tolKm = getGpsToleranceKm();
+  const threshold = getCompletionThreshold();
+  let activeRoad = null;
+  let activePct = 0;
 
-  for (const road of NI_ROADS) {
+  for (const road of ROADS) {
     if (state.completedRoads.includes(road.id)) continue;
     if (explicitRoadId && road.id !== explicitRoadId) continue;
 
+    // Fast bounding-box pre-filter (~55m pad around road's primary coords for snappy performance on 600+ roads)
+    const first = road.coords[0];
+    if (!explicitRoadId && distanceKm([lat, lng], first) > Math.max(road.lengthKm + 0.3, 0.5)) {
+      continue;
+    }
+
+    const samples = roadSamples.get(road.id) || road.coords;
+    if (!samples.length) continue;
+
     let visited = state.roadProgress[road.id] || [];
     let touched = false;
-    for (let i = 0; i < road.coords.length; i++) {
-      if (distanceKm([lat, lng], road.coords[i]) <= 1.2) {
+
+    for (let i = 0; i < samples.length; i++) {
+      if (distanceKm([lat, lng], samples[i]) <= tolKm) {
         if (!visited.includes(i)) {
           visited.push(i);
           touched = true;
         }
       }
     }
+
     if (touched) {
       state.roadProgress[road.id] = visited;
-      const pct = visited.length / road.coords.length;
-      if (pct >= 0.72) {
+      const ratio = visited.length / samples.length;
+      if (ratio >= threshold) {
         completeRoad(road, [lat, lng]);
+        continue;
       } else {
         const sorted = [...visited].sort((a, b) => a - b);
         const partial = roadProgressLayers.get(road.id);
         if (partial && sorted.length >= 2) {
-          partial.setLatLngs(sorted.map((idx) => road.coords[idx]));
+          partial.setLatLngs(sorted.map((idx) => samples[idx]));
         }
       }
     }
-    if (visited.length > 0 && !state.completedRoads.includes(road.id)) {
-      const pct = Math.round((visited.length / road.coords.length) * 100);
-      if (pct >= nearestPct) {
-        nearestPct = pct;
-        nearestRoad = road;
+
+    if (visited.length > 0) {
+      const pct = Math.min(99, Math.round((visited.length / samples.length) * 100));
+      if (pct >= activePct) {
+        activePct = pct;
+        activeRoad = road;
       }
     }
   }
 
-  if (nearestRoad && !simActive) {
-    $('active-road-name').textContent = `${nearestRoad.code} — ${nearestRoad.name}`;
-    $('mini-progress-fill').style.width = `${nearestPct}%`;
+  if (activeRoad && !simActive) {
+    $('active-road-name').textContent = `${activeRoad.name} (${activeRoad.area})`;
+    $('mini-progress-fill').style.width = `${activePct}%`;
   }
 
   const speedEl = $('speed-chip');
-  if (speedKmh > 1) {
+  if (speedKmh > 0.5) {
     const val = state.settings.units === 'mi'
-      ? `${Math.round(speedKmh * 0.621371)} mph`
+      ? `${(speedKmh * 0.621371).toFixed(1)} mph`
       : `${Math.round(speedKmh)} km/h`;
     speedEl.textContent = val;
     speedEl.classList.remove('hidden');
@@ -582,11 +741,11 @@ function processPositionMatch(lat, lng, speedKmh = 0, explicitRoadId = null) {
   saveState(state);
 }
 
-function getCompletedCountiesCount() {
+function getCompletedAreasCount() {
   const set = new Set();
-  for (const road of NI_ROADS) {
+  for (const road of ROADS) {
     if (state.completedRoads.includes(road.id)) {
-      (road.counties || [road.county]).forEach((c) => set.add(c));
+      set.add(road.area);
     }
   }
   return set.size;
@@ -596,16 +755,14 @@ function getAchievementProgress(ach) {
   switch (ach.metric) {
     case 'roads':
       return state.completedRoads.length;
-    case 'counties':
-      return getCompletedCountiesCount();
+    case 'pct':
+      return ROADS.length ? Math.round((state.completedRoads.length / ROADS.length) * 100) : 0;
+    case 'areas':
+      return getCompletedAreasCount();
     case 'distanceKm':
       return Math.floor(state.totalDistanceKm);
     case 'landmarks':
       return state.discoveredLandmarks.length;
-    case 'specific':
-      return state.completedRoads.includes(ach.roadId) ? 1 : 0;
-    case 'anyRoad':
-      return ach.roadIds.some((id) => state.completedRoads.includes(id)) ? 1 : 0;
     case 'rainRoad':
       return state.rainRoadCompleted ? 1 : 0;
     case 'batterySaverUsed':
@@ -618,8 +775,7 @@ function getAchievementProgress(ach) {
 function checkAchievements() {
   for (const ach of ACHIEVEMENTS) {
     if (state.unlockedAchievements.includes(ach.id)) continue;
-    const progress = getAchievementProgress(ach);
-    if (progress >= ach.target) {
+    if (getAchievementProgress(ach) >= ach.target) {
       state.unlockedAchievements.push(ach.id);
       state.xp += ach.xp;
       hasNewBadge = true;
@@ -638,29 +794,32 @@ function checkAchievements() {
   updateHudStats();
 }
 
-// ── Demo Drive Simulator ─────────────────────────────────────────────────────
+// ── Demo Drive / Walk Simulator ──────────────────────────────────────────────
 function startDemoDrive(roads) {
   stopDemoDrive();
   if (!roads || roads.length === 0) return;
 
   soundEngine.unlock();
+  followPlayer = true;
+  $('recenter-btn').classList.add('active');
+
   simQueue = roads;
   simRoadIndex = 0;
   simSegIndex = 0;
   simSegT = 0;
-  simActive = true;
   simLastFrame = performance.now();
+  simActive = true;
+  lastDemoCheckPos = null;
 
   const firstRoad = simQueue[0];
-  simCurrentCoords = firstRoad.coords;
-  const start = simCurrentCoords[0];
-  map.flyTo(start, Math.max(map.getZoom(), 10), { duration: 0.9 });
+  const start = firstRoad.coords[0];
+  map.flyTo(start, 16, { duration: 0.75 });
 
   $('status-dot').className = 'status-dot sim';
-  $('status-label').textContent = 'Demo Drive';
+  $('status-label').textContent = 'Travelling';
   $('demo-btn').classList.add('hidden');
   $('stop-demo-btn').classList.remove('hidden');
-  $('active-road-name').textContent = `${firstRoad.code} — ${firstRoad.name}`;
+  $('active-road-name').textContent = `${firstRoad.name} (${firstRoad.area})`;
   $('mini-progress-fill').style.width = '0%';
 
   const tick = (now) => {
@@ -674,7 +833,6 @@ function startDemoDrive(roads) {
     const b = coords[simSegIndex + 1];
 
     if (!a || !b) {
-      // Road finished!
       completeRoad(road, coords[coords.length - 1]);
       simRoadIndex++;
       if (simRoadIndex >= simQueue.length) {
@@ -684,15 +842,14 @@ function startDemoDrive(roads) {
       simSegIndex = 0;
       simSegT = 0;
       const nextRoad = simQueue[simRoadIndex];
-      $('active-road-name').textContent = `${nextRoad.code} — ${nextRoad.name}`;
-      map.panTo(nextRoad.coords[0], { animate: true, duration: 0.6 });
+      $('active-road-name').textContent = `${nextRoad.name} (${nextRoad.area})`;
       simRaf = requestAnimationFrame(tick);
       return;
     }
 
-    const segDistKm = Math.max(0.15, distanceKm(a, b));
-    // Speed scales pleasantly so short city streets & long motorways both feel smooth
-    const kmPerSec = (1.6 + segDistKm * 0.25) * state.settings.simSpeed;
+    const segDistKm = Math.max(0.02, distanceKm(a, b));
+    // Smooth walking/cruising speed along street scale
+    const kmPerSec = 0.085 * state.settings.simSpeed;
     simSegT += (kmPerSec * dt) / segDistKm;
 
     while (simSegT >= 1 && simSegIndex < coords.length - 2) {
@@ -707,16 +864,16 @@ function startDemoDrive(roads) {
     const lng = p1[1] + (p2[1] - p1[1]) * clampedT;
 
     const heading = bearingBetween(p1, p2);
-    if (!sensors.hasDeviceHeading) {
-      updateCompass(heading);
-    }
-    setPlayerMarker(lat, lng, heading);
+    if (!sensors.hasDeviceHeading) updateCompass(heading);
 
-    if (state.settings.followPlayer) {
+    markCharacterMoving();
+    setPlayerMarker(lat, lng, heading, true);
+
+    if (followPlayer) {
       map.panTo([lat, lng], { animate: false });
     }
 
-    // Draw live red trail filling in behind the car
+    // Fill red trail behind the moving character
     const partial = roadProgressLayers.get(road.id);
     if (partial && !state.completedRoads.includes(road.id)) {
       const doneSlice = coords.slice(0, simSegIndex + 1);
@@ -724,12 +881,14 @@ function startDemoDrive(roads) {
       partial.setLatLngs(doneSlice);
     }
 
-    // Progress bar for current road
-    const pct = Math.min(100, Math.round(((simSegIndex + clampedT) / (coords.length - 1)) * 100));
+    const pct = Math.min(100, Math.round(((simSegIndex + clampedT) / Math.max(1, coords.length - 1)) * 100));
     $('mini-progress-fill').style.width = `${pct}%`;
 
-    const displaySpeed = Math.round(72 * Math.min(1.5, Math.max(0.7, state.settings.simSpeed)));
-    processPositionMatch(lat, lng, displaySpeed, road.id);
+    // Match sample points every ~6m so 90% triggers smoothly
+    if (!lastDemoCheckPos || distanceKm(lastDemoCheckPos, [lat, lng]) > 0.006) {
+      lastDemoCheckPos = [lat, lng];
+      processPositionMatch(lat, lng, 6 * state.settings.simSpeed, road.id);
+    }
 
     if (simSegT >= 1 && simSegIndex >= coords.length - 2) {
       completeRoad(road, p2);
@@ -741,8 +900,7 @@ function startDemoDrive(roads) {
       simSegIndex = 0;
       simSegT = 0;
       const nextRoad = simQueue[simRoadIndex];
-      $('active-road-name').textContent = `${nextRoad.code} — ${nextRoad.name}`;
-      map.panTo(nextRoad.coords[0], { animate: true, duration: 0.6 });
+      $('active-road-name').textContent = `${nextRoad.name} (${nextRoad.area})`;
     }
 
     simRaf = requestAnimationFrame(tick);
@@ -757,13 +915,17 @@ function stopDemoDrive(finished = false) {
     cancelAnimationFrame(simRaf);
     simRaf = null;
   }
+  if (playerMarker) {
+    const ll = playerMarker.getLatLng();
+    setPlayerMarker(ll.lat, ll.lng, currentHeading, false);
+  }
   $('demo-btn').classList.remove('hidden');
   $('stop-demo-btn').classList.add('hidden');
   $('speed-chip').classList.add('hidden');
   $('status-dot').className = sensors.watchId !== null ? 'status-dot live' : 'status-dot idle';
   $('status-label').textContent = sensors.watchId !== null ? 'Live GPS' : 'Ready to explore';
   if (finished) {
-    $('active-road-name').textContent = 'Route complete! Pick another drive or enable GPS';
+    $('active-road-name').textContent = 'Route complete! Pick another walk or use GPS';
     $('mini-progress-fill').style.width = '100%';
   }
 }
@@ -794,8 +956,7 @@ function setBatterySaver(active, fromSensor = false) {
 function updateSaverDisplay() {
   const now = new Date();
   $('saver-clock').textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  $('saver-stats').textContent = `${state.completedRoads.length} / ${NI_ROADS.length} roads · ${formatDist(state.totalDistanceKm)}`;
-  // Subtle pixel shift to protect OLED screens from burn-in
+  $('saver-stats').textContent = `${state.completedRoads.length} / ${ROADS.length} roads · ${formatDist(state.totalDistanceKm)}`;
   const x = (Math.random() - 0.5) * 18;
   const y = (Math.random() - 0.5) * 28;
   $('saver-content').style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
@@ -804,8 +965,8 @@ function updateSaverDisplay() {
 // ── HUD & Drawer Rendering ───────────────────────────────────────────────────
 function updateHudStats() {
   const done = state.completedRoads.length;
-  const total = NI_ROADS.length;
-  const pct = Math.round((done / total) * 100);
+  const total = ROADS.length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
   $('hud-progress-count').textContent = `${done} / ${total}`;
   $('hud-progress-pct').textContent = `${pct}%`;
   const { current } = getRank(state.xp);
@@ -851,25 +1012,25 @@ function renderDrawerContent() {
 
 function renderStatsTab(body) {
   const done = state.completedRoads.length;
-  const total = NI_ROADS.length;
-  const remaining = total - done;
-  const pct = Math.round((done / total) * 100);
+  const total = ROADS.length;
+  const remaining = Math.max(0, total - done);
+  const pct = total ? Math.round((done / total) * 100) : 0;
   const circ = 2 * Math.PI * 34;
   const dashOffset = circ * (1 - pct / 100);
-  const { current, next } = getRank(state.xp);
-  const challengeRoad = NI_ROADS.find((r) => r.id === state.dailyChallengeRoadId);
+  const { next } = getRank(state.xp);
+  const challengeRoad = ROADS.find((r) => r.id === state.dailyChallengeRoadId);
 
-  const countyRows = COUNTIES.map((county) => {
-    const cRoads = NI_ROADS.filter((r) => (r.counties || [r.county]).includes(county));
-    const cDone = cRoads.filter((r) => state.completedRoads.includes(r.id)).length;
-    const cPct = cRoads.length ? Math.round((cDone / cRoads.length) * 100) : 0;
+  const areaRows = AREAS.map((area) => {
+    const aRoads = ROADS.filter((r) => r.area === area);
+    const aDone = aRoads.filter((r) => state.completedRoads.includes(r.id)).length;
+    const aPct = aRoads.length ? Math.round((aDone / aRoads.length) * 100) : 0;
     return `
       <div>
         <div class="county-row-top">
-          <span>${county}</span>
-          <span style="color:var(--text-muted);font-family:var(--font-mono);font-size:11.5px;">${cDone} / ${cRoads.length}</span>
+          <span>${area}</span>
+          <span style="color:var(--text-muted);font-family:var(--font-mono);font-size:11.5px;">${aDone} / ${aRoads.length}</span>
         </div>
-        <div class="county-bar"><div class="county-bar-fill" style="width:${cPct}%"></div></div>
+        <div class="county-bar"><div class="county-bar-fill" style="width:${aPct}%"></div></div>
       </div>`;
   }).join('');
 
@@ -884,7 +1045,7 @@ function renderStatsTab(body) {
       </div>
       <div class="hero-stats-text">
         <h3>${done} travelled</h3>
-        <p>${remaining} road${remaining === 1 ? '' : 's'} left to explore across Northern Ireland.</p>
+        <p>${remaining} road${remaining === 1 ? '' : 's'} left across Ballymena, Broughshane &amp; Ahoghill.</p>
         <p style="margin-top:5px;color:#fca5a5;font-size:11.5px;font-weight:600;">
           ${next ? `${next.minXp - state.xp} XP to ${next.name}` : 'Max Rank Achieved!'}
         </p>
@@ -894,34 +1055,34 @@ function renderStatsTab(body) {
     <div class="stat-grid">
       <div class="stat-tile">
         <div class="stat-val">${formatDist(state.totalDistanceKm)}</div>
-        <div class="stat-lbl">Distance Driven</div>
+        <div class="stat-lbl">Distance Travelled</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-val">${Math.round(getCompletionThreshold() * 100)}% / ${state.settings.gpsToleranceMeters || 30}m</div>
+        <div class="stat-lbl">Complete / Wiggle</div>
       </div>
       <div class="stat-tile">
         <div class="stat-val">${state.unlockedAchievements.length} / ${ACHIEVEMENTS.length}</div>
         <div class="stat-lbl">Achievements</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-val">${state.discoveredLandmarks.length} / ${NI_LANDMARKS.length}</div>
+        <div class="stat-val">${state.discoveredLandmarks.length} / ${LOCAL_LANDMARKS.length}</div>
         <div class="stat-lbl">Landmarks Found</div>
-      </div>
-      <div class="stat-tile">
-        <div class="stat-val">${state.streakDays || 0} day${state.streakDays === 1 ? '' : 's'}</div>
-        <div class="stat-lbl">Explorer Streak</div>
       </div>
     </div>
 
     ${challengeRoad ? `
     <div class="challenge-card">
       <div>
-        <div class="challenge-kicker">Daily Road Challenge · +150 Bonus XP</div>
-        <div class="challenge-name">${challengeRoad.code} — ${challengeRoad.name}</div>
-        <div class="challenge-sub">${state.dailyChallengeDone ? 'Completed today ✓' : `${challengeRoad.county} · ${formatDist(challengeRoad.lengthKm)}`}</div>
+        <div class="challenge-kicker">Daily Street Challenge · +100 Bonus XP</div>
+        <div class="challenge-name">${challengeRoad.name}</div>
+        <div class="challenge-sub">${state.dailyChallengeDone ? 'Completed today ✓' : `${challengeRoad.area} · ${formatDist(challengeRoad.lengthKm)}`}</div>
       </div>
-      ${state.dailyChallengeDone ? '' : `<button class="mini-btn accent" id="drive-daily-btn" type="button">Drive</button>`}
+      ${state.dailyChallengeDone ? '' : `<button class="mini-btn accent" id="drive-daily-btn" type="button">Go</button>`}
     </div>` : ''}
 
-    <div class="section-heading">Six Counties Progress</div>
-    <div class="county-list">${countyRows}</div>
+    <div class="section-heading">Towns Progress (${roadSourceLabel})</div>
+    <div class="county-list">${areaRows}</div>
   `;
 
   const driveDailyBtn = body.querySelector('#drive-daily-btn');
@@ -935,37 +1096,46 @@ function renderStatsTab(body) {
 
 function renderRoadsTab(body) {
   const q = roadsSearch.trim().toLowerCase();
-  const filtered = NI_ROADS.filter((r) => {
+  const filtered = ROADS.filter((r) => {
     const isDone = state.completedRoads.includes(r.id);
     if (roadsFilter === 'done' && !isDone) return false;
     if (roadsFilter === 'todo' && isDone) return false;
-    if (q && !`${r.code} ${r.name} ${r.county}`.toLowerCase().includes(q)) return false;
+    if (roadsAreaFilter !== 'all' && r.area !== roadsAreaFilter) return false;
+    if (q && !`${r.code} ${r.name} ${r.area}`.toLowerCase().includes(q)) return false;
     return true;
   });
 
-  const listHtml = filtered.map((road) => {
+  const shown = filtered.slice(0, 120);
+  const listHtml = shown.map((road) => {
     const isDone = state.completedRoads.includes(road.id);
     return `
       <div class="road-item ${isDone ? 'done' : ''}">
         <div style="min-width:0;">
           <div class="road-title"><span class="road-code">${road.code}</span>${road.name}</div>
-          <div class="road-meta">${road.county} · ${formatDist(road.lengthKm)} · ${isDone ? 'Completed' : 'Unexplored'}</div>
+          <div class="road-meta">${road.area} · ${formatDist(road.lengthKm)} · ${isDone ? 'Completed' : 'Unexplored'}</div>
         </div>
         <div class="road-actions">
           <button class="mini-btn" data-pan="${road.id}" type="button">View</button>
-          <button class="mini-btn accent" data-drive="${road.id}" type="button">${isDone ? 'Redo' : 'Drive'}</button>
+          <button class="mini-btn accent" data-drive="${road.id}" type="button">${isDone ? 'Redo' : 'Walk'}</button>
         </div>
       </div>`;
   }).join('');
 
   body.innerHTML = `
-    <input type="search" id="road-search-input" class="search-input" placeholder="Search roads or counties…" value="${roadsSearch}" />
+    <input type="search" id="road-search-input" class="search-input" placeholder="Search streets in Ballymena, Broughshane, Ahoghill…" value="${roadsSearch}" />
     <div class="filter-row">
-      <button class="chip ${roadsFilter === 'all' ? 'active' : ''}" data-filter="all" type="button">All (${NI_ROADS.length})</button>
-      <button class="chip ${roadsFilter === 'todo' ? 'active' : ''}" data-filter="todo" type="button">Remaining (${NI_ROADS.length - state.completedRoads.length})</button>
-      <button class="chip ${roadsFilter === 'done' ? 'active' : ''}" data-filter="done" type="button">Travelled (${state.completedRoads.length})</button>
+      <button class="chip ${roadsFilter === 'all' ? 'active' : ''}" data-filter="all" type="button">All (${ROADS.length})</button>
+      <button class="chip ${roadsFilter === 'todo' ? 'active' : ''}" data-filter="todo" type="button">Left (${ROADS.length - state.completedRoads.length})</button>
+      <button class="chip ${roadsFilter === 'done' ? 'active' : ''}" data-filter="done" type="button">Done (${state.completedRoads.length})</button>
     </div>
-    <div style="display:flex;flex-direction:column;gap:8px;">${listHtml || '<p style="color:var(--text-muted);font-size:13px;">No roads match your filter.</p>'}</div>
+    <div class="filter-row">
+      <button class="chip ${roadsAreaFilter === 'all' ? 'active' : ''}" data-area="all" type="button">All Areas</button>
+      ${AREAS.map((a) => `<button class="chip ${roadsAreaFilter === a ? 'active' : ''}" data-area="${a}" type="button">${a}</button>`).join('')}
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      ${listHtml || '<p style="color:var(--text-muted);font-size:13px;">No roads match your filter.</p>'}
+      ${filtered.length > shown.length ? `<p style="color:var(--text-muted);font-size:11.5px;text-align:center;">Showing first ${shown.length} of ${filtered.length} streets — use search to filter.</p>` : ''}
+    </div>
   `;
 
   body.querySelector('#road-search-input').oninput = (e) => {
@@ -975,28 +1145,33 @@ function renderRoadsTab(body) {
     inp.focus();
     inp.setSelectionRange(inp.value.length, inp.value.length);
   };
-
   body.querySelectorAll('[data-filter]').forEach((btn) => {
     btn.onclick = () => {
       roadsFilter = btn.dataset.filter;
       renderRoadsTab(body);
     };
   });
-
+  body.querySelectorAll('[data-area]').forEach((btn) => {
+    btn.onclick = () => {
+      roadsAreaFilter = btn.dataset.area;
+      renderRoadsTab(body);
+    };
+  });
   body.querySelectorAll('[data-pan]').forEach((btn) => {
     btn.onclick = () => {
-      const road = NI_ROADS.find((r) => r.id === btn.dataset.pan);
+      const road = ROADS.find((r) => r.id === btn.dataset.pan);
       if (road) {
+        followPlayer = false;
+        $('recenter-btn').classList.remove('active');
         closeDrawer();
-        map.fitBounds(L.latLngBounds(road.coords), { padding: [60, 60] });
+        map.fitBounds(L.latLngBounds(road.coords), { padding: [70, 70], maxZoom: 17 });
         roadLayers.get(road.id)?.openPopup();
       }
     };
   });
-
   body.querySelectorAll('[data-drive]').forEach((btn) => {
     btn.onclick = () => {
-      const road = NI_ROADS.find((r) => r.id === btn.dataset.drive);
+      const road = ROADS.find((r) => r.id === btn.dataset.drive);
       if (road) {
         closeDrawer();
         startDemoDrive([road]);
@@ -1020,32 +1195,34 @@ function renderAwardsTab(body) {
         <div class="county-bar">
           <div class="county-bar-fill" style="width:${pct}%;background:${unlocked ? 'var(--accent-emerald)' : 'var(--road-red)'};"></div>
         </div>
-        <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);margin-top:4px;">${prog} / ${ach.target}</div>
+        <div style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-muted);margin-top:4px;">${prog} / ${ach.target}${ach.metric === 'pct' ? '%' : ''}</div>
       </div>`;
   }).join('');
 }
 
 function renderSitesTab(body) {
-  body.innerHTML = NI_LANDMARKS.map((lm) => {
+  body.innerHTML = LOCAL_LANDMARKS.map((lm) => {
     const found = state.discoveredLandmarks.includes(lm.id);
     return `
       <div class="site-card ${found ? 'discovered' : ''}">
         <div class="award-top">
           <div class="award-title">${found ? '★ ' : ''}${found ? lm.name : 'Undiscovered Landmark'}</div>
-          <div class="award-xp">${lm.county}</div>
+          <div class="award-xp">${lm.area}</div>
         </div>
-        <div class="award-desc">${found ? lm.fact : 'Travel nearby to reveal this hidden Northern Ireland site through the fog.'}</div>
+        <div class="award-desc">${found ? lm.fact : 'Travel closer to reveal this hidden local site through the fog.'}</div>
         <button class="mini-btn" data-lm="${lm.id}" type="button">Show on map</button>
       </div>`;
   }).join('');
 
   body.querySelectorAll('[data-lm]').forEach((btn) => {
     btn.onclick = () => {
-      const lm = NI_LANDMARKS.find((x) => x.id === btn.dataset.lm);
+      const lm = LOCAL_LANDMARKS.find((x) => x.id === btn.dataset.lm);
       if (lm) {
+        followPlayer = false;
+        $('recenter-btn').classList.remove('active');
         closeDrawer();
-        map.flyTo([lm.lat, lm.lng], 12, { duration: 0.8 });
-        setTimeout(() => landmarkMarkers.get(lm.id)?.openPopup(), 850);
+        map.flyTo([lm.lat, lm.lng], 16, { duration: 0.7 });
+        setTimeout(() => landmarkMarkers.get(lm.id)?.openPopup(), 750);
       }
     };
   });
@@ -1057,6 +1234,33 @@ function renderSettingsTab(body) {
   const weatherOptions = WEATHER_MODES.map((m) => `<option value="${m.id}" ${s.weatherOverride === m.id ? 'selected' : ''}>${m.label}</option>`).join('');
 
   body.innerHTML = `
+    <div class="section-heading">Road Matching (Wiggle Room)</div>
+    <div class="setting-group">
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Completion Target</div>
+          <div class="setting-sub">${Math.round((s.completionThreshold || 0.9) * 100)}% of street travelled</div>
+        </div>
+        <input type="range" id="opt-threshold" min="0.7" max="1" step="0.05" value="${s.completionThreshold || 0.9}" />
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Pavement Wiggle Room</div>
+          <div class="setting-sub">${s.gpsToleranceMeters || 30} m off-road tolerance</div>
+        </div>
+        <input type="range" id="opt-tolerance" min="15" max="60" step="5" value="${s.gpsToleranceMeters || 30}" />
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Auto-Center on Character</div>
+          <div class="setting-sub">Keep map centered while travelling</div>
+        </div>
+        <label class="toggle"><input type="checkbox" id="opt-follow" ${followPlayer ? 'checked' : ''}><span class="toggle-track"></span></label>
+      </div>
+    </div>
+
     <div class="section-heading">Feedback &amp; Sensors</div>
     <div class="setting-group">
       <div class="setting-row">
@@ -1111,17 +1315,17 @@ function renderSettingsTab(body) {
       <div class="setting-row">
         <div>
           <div class="setting-label">Fog Darkness</div>
-          <div class="setting-sub">${Math.round(s.fogOpacity * 100)}% opacity</div>
+          <div class="setting-sub">${Math.round(s.fogOpacity * 100)}% (keep low to see map)</div>
         </div>
-        <input type="range" id="opt-fog" min="0.25" max="0.93" step="0.02" value="${s.fogOpacity}" />
+        <input type="range" id="opt-fog" min="0.2" max="0.88" step="0.02" value="${s.fogOpacity}" />
       </div>
 
       <div class="setting-row">
         <div>
           <div class="setting-label">Reveal Radius</div>
-          <div class="setting-sub">${(s.revealRadiusMeters / 1000).toFixed(1)} km clear halo</div>
+          <div class="setting-sub">${s.revealRadiusMeters} m clear halo</div>
         </div>
-        <input type="range" id="opt-radius" min="1200" max="6000" step="200" value="${s.revealRadiusMeters}" />
+        <input type="range" id="opt-radius" min="40" max="250" step="10" value="${s.revealRadiusMeters}" />
       </div>
 
       <div class="setting-row">
@@ -1134,22 +1338,23 @@ function renderSettingsTab(body) {
       <div class="setting-row">
         <div class="setting-label">Distance Units</div>
         <select id="opt-units" class="setting-select">
-          <option value="km" ${s.units === 'km' ? 'selected' : ''}>Kilometres (km)</option>
-          <option value="mi" ${s.units === 'mi' ? 'selected' : ''}>Miles (mi)</option>
+          <option value="km" ${s.units === 'km' ? 'selected' : ''}>Kilometres / m</option>
+          <option value="mi" ${s.units === 'mi' ? 'selected' : ''}>Miles</option>
         </select>
       </div>
 
       <div class="setting-row">
         <div>
-          <div class="setting-label">Demo Drive Speed</div>
+          <div class="setting-label">Demo Walk Speed</div>
           <div class="setting-sub">${s.simSpeed.toFixed(1)}× speed</div>
         </div>
-        <input type="range" id="opt-simspeed" min="0.6" max="3.5" step="0.1" value="${s.simSpeed}" />
+        <input type="range" id="opt-simspeed" min="0.5" max="3.0" step="0.1" value="${s.simSpeed}" />
       </div>
     </div>
 
-    <div class="section-heading">Data &amp; Backup</div>
+    <div class="section-heading">Road Data &amp; Backup</div>
     <div class="btn-row">
+      <button class="mini-btn accent" id="refresh-osm-btn" type="button">Refresh OSM Roads</button>
       <button class="mini-btn" id="export-btn" type="button">Export JSON</button>
       <button class="mini-btn" id="import-btn" type="button">Import JSON</button>
       <button class="btn-danger" id="reset-btn" type="button">Reset Progress</button>
@@ -1157,6 +1362,22 @@ function renderSettingsTab(body) {
     <input type="file" id="import-file" accept=".json,application/json" class="hidden" />
   `;
 
+  body.querySelector('#opt-threshold').oninput = (e) => {
+    s.completionThreshold = parseFloat(e.target.value);
+    saveState(state);
+    renderSettingsTab(body);
+  };
+  body.querySelector('#opt-tolerance').oninput = (e) => {
+    s.gpsToleranceMeters = parseInt(e.target.value, 10);
+    saveState(state);
+    renderSettingsTab(body);
+  };
+  body.querySelector('#opt-follow').onchange = (e) => {
+    followPlayer = e.target.checked;
+    s.followPlayer = followPlayer;
+    $('recenter-btn').classList.toggle('active', followPlayer);
+    saveState(state);
+  };
   body.querySelector('#test-chime-btn').onclick = () => {
     soundEngine.unlock();
     soundEngine.playRoadComplete();
@@ -1203,6 +1424,10 @@ function renderSettingsTab(body) {
     sw.onclick = () => {
       s.roadColor = sw.dataset.color;
       updateRoadStyles();
+      if (playerMarker) {
+        const ll = playerMarker.getLatLng();
+        setPlayerMarker(ll.lat, ll.lng, currentHeading, isPlayerMoving);
+      }
       saveState(state);
       renderSettingsTab(body);
     };
@@ -1215,11 +1440,16 @@ function renderSettingsTab(body) {
     s.simSpeed = parseFloat(e.target.value);
     saveState(state);
   };
+  body.querySelector('#refresh-osm-btn').onclick = () => {
+    clearCachedRoads();
+    closeDrawer();
+    loadLocalRoadsNetwork(true);
+  };
   body.querySelector('#export-btn').onclick = () => {
     const blob = new Blob([exportStateJson(state)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'ni-roads-backup.json';
+    a.download = 'ballymena-roads-backup.json';
     a.click();
   };
   body.querySelector('#import-btn').onclick = () => body.querySelector('#import-file').click();
@@ -1242,10 +1472,10 @@ function renderSettingsTab(body) {
     reader.readAsText(file);
   };
   body.querySelector('#reset-btn').onclick = () => {
-    if (!confirm('Reset all NI Roads progress, cleared fog, and achievements?')) return;
+    if (!confirm('Reset all Ballymena Roads progress, cleared fog, and achievements?')) return;
     stopDemoDrive();
     state = resetState();
-    ensureDailyChallenge(state, NI_ROADS);
+    ensureDailyChallenge(state, ROADS);
     saveState(state);
     updateRoadStyles();
     syncFogData();
@@ -1268,6 +1498,10 @@ function bindEvents() {
     btn.onclick = () => openDrawer(btn.dataset.tab);
   });
 
+  // Explicit Zoom In / Out controls
+  $('zoom-in-btn').onclick = () => map.zoomIn();
+  $('zoom-out-btn').onclick = () => map.zoomOut();
+
   // Weather pill cycles preview modes quickly
   $('weather-pill').onclick = () => {
     const idx = WEATHER_MODES.findIndex((m) => m.id === state.settings.weatherOverride);
@@ -1275,12 +1509,7 @@ function bindEvents() {
     state.settings.weatherOverride = next.id;
     weather.setOverride(next.id);
     saveState(state);
-    showToast({
-      type: 'landmark',
-      icon: '☁',
-      kicker: 'Weather Mode',
-      title: next.label
-    });
+    showToast({ type: 'landmark', icon: '☁', kicker: 'Weather Mode', title: next.label });
   };
 
   // Compass button requests orientation/compass sensor permission on iOS/Android
@@ -1291,7 +1520,7 @@ function bindEvents() {
       type: 'achievement',
       icon: '🧭',
       kicker: 'Compass & Tilt Sensors',
-      title: ok ? 'Live compass & flip-saver enabled' : 'Compass uses GPS / Demo Drive heading'
+      title: ok ? 'Live compass & flip-saver enabled' : 'Compass uses GPS / movement heading'
     });
   };
 
@@ -1307,14 +1536,24 @@ function bindEvents() {
         $('status-label').textContent = 'Ready to explore';
       }
     } else {
+      followPlayer = true;
+      $('recenter-btn').classList.add('active');
       sensors.startGps();
       $('gps-btn').classList.add('active');
     }
   };
 
-  // Recenter NI
+  // Recenter & lock onto player character (auto-follow toggle)
   $('recenter-btn').onclick = () => {
-    map.fitBounds(NI_BOUNDS, { padding: [36, 36] });
+    followPlayer = true;
+    state.settings.followPlayer = true;
+    saveState(state);
+    $('recenter-btn').classList.add('active');
+    if (playerMarker) {
+      map.flyTo(playerMarker.getLatLng(), Math.max(map.getZoom(), 16), { duration: 0.55 });
+    } else {
+      map.fitBounds(AREA_BOUNDS, { padding: [28, 28] });
+    }
   };
 
   // Manual OLED Battery Saver button
@@ -1327,7 +1566,7 @@ function bindEvents() {
     lastTap = now;
   });
 
-  // Demo Drive route picker
+  // Demo Route Picker
   const demoModal = $('demo-modal');
   const demoList = $('demo-routes-list');
   demoList.innerHTML = DEMO_ROUTES.map((route) => `
@@ -1336,7 +1575,7 @@ function bindEvents() {
         <div class="demo-route-name">${route.name}</div>
         <div class="demo-route-desc">${route.desc}</div>
       </div>
-      <span class="demo-route-go">Drive →</span>
+      <span class="demo-route-go">Walk →</span>
     </button>
   `).join('');
 
@@ -1345,7 +1584,10 @@ function bindEvents() {
       const route = DEMO_ROUTES.find((r) => r.id === btn.dataset.demo);
       demoModal.classList.add('hidden');
       if (route) {
-        const roads = route.roadIds.map((id) => NI_ROADS.find((r) => r.id === id)).filter(Boolean);
+        const roads = route.keywords
+          .map((kw) => ROADS.find((r) => r.area === route.area && r.name.toLowerCase() === kw.toLowerCase())
+            || ROADS.find((r) => r.name.toLowerCase().includes(kw.toLowerCase())))
+          .filter(Boolean);
         startDemoDrive(roads);
       }
     };
@@ -1358,7 +1600,6 @@ function bindEvents() {
   };
   $('stop-demo-btn').onclick = () => stopDemoDrive(false);
 
-  // Escape closes modals/drawer/saver
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       closeDrawer();
@@ -1380,19 +1621,21 @@ function bootstrap() {
   });
   weather.setEnabled(state.settings.weatherEffects);
   weather.setOverride(state.settings.weatherOverride);
-  weather.fetchLiveWeather(
-    state.lastPosition ? state.lastPosition[0] : 54.5973,
-    state.lastPosition ? state.lastPosition[1] : -5.9301
-  );
+  // Fetch live weather for Ballymena, Co. Antrim
+  weather.fetchLiveWeather(AREA_CENTER[0], AREA_CENTER[1]);
 
   sensors = new SensorManager({
     onPosition: (pos) => {
       if (typeof pos.heading === 'number' && !Number.isNaN(pos.heading) && !sensors.hasDeviceHeading) {
         updateCompass(pos.heading);
+      } else if (state.lastPosition && distanceKm(state.lastPosition, [pos.lat, pos.lng]) > 0.004) {
+        updateCompass(bearingBetween(state.lastPosition, [pos.lat, pos.lng]));
       }
-      setPlayerMarker(pos.lat, pos.lng, currentHeading);
-      if (state.settings.followPlayer && !simActive) {
-        map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.5 });
+      const moving = pos.speedKmh > 1.2;
+      if (moving) markCharacterMoving();
+      setPlayerMarker(pos.lat, pos.lng, currentHeading, moving || isPlayerMoving, pos.accuracy);
+      if (followPlayer && !simActive) {
+        map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.45 });
       }
       if (!simActive) {
         processPositionMatch(pos.lat, pos.lng, pos.speedKmh);
@@ -1400,9 +1643,7 @@ function bootstrap() {
     },
     onHeading: (deg) => updateCompass(deg),
     onUpsideDownChange: (isDown) => {
-      if (state.settings.batterySaverAuto) {
-        setBatterySaver(isDown, true);
-      }
+      if (state.settings.batterySaverAuto) setBatterySaver(isDown, true);
     },
     onGpsStatus: (status) => {
       if (simActive) return;
@@ -1423,8 +1664,8 @@ function bootstrap() {
 
   bindEvents();
   updateHudStats();
+  loadLocalRoadsNetwork(false);
 
-  // Register Service Worker for installable PWA support
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch(() => {});

@@ -1,900 +1,491 @@
 /**
- * NI Roads — Curated Northern Ireland Road Network, Landmarks, Achievements & Demo Routes.
- * All coordinates use real WGS84 [lat, lng] waypoints across all 6 counties.
+ * Ballymena, Broughshane & Ahoghill Roads Dataset
+ * - Uses real OpenStreetMap coordinates for starter/offline roads.
+ * - `js/overpass.js` automatically loads ALL named roads & streets from OpenStreetMap
+ *   Overpass API in the user's browser and caches them locally for offline use.
  */
 
-export const NI_CENTER = [54.65, -6.55];
-export const NI_BOUNDS = [
-  [53.95, -8.35],
-  [55.40, -5.30]
+export const AREA_CENTER = [54.8645, -6.2820];
+
+// Tight bounding box covering Ahoghill (west), Ballymena (center), Broughshane (east)
+export const AREA_BOUNDS = [
+  [54.8350, -6.3850], // SW corner (past Ahoghill / Gracehill)
+  [54.8960, -6.1820]  // NE corner (past Broughshane)
 ];
 
-export const COUNTIES = [
-  'Antrim',
-  'Armagh',
-  'Down',
-  'Fermanagh',
-  'Londonderry',
-  'Tyrone'
-];
+// Area classification longitude boundaries
+export function classifyArea(lat, lng) {
+  if (lng <= -6.322) return 'Ahoghill';
+  if (lng >= -6.228) return 'Broughshane';
+  return 'Ballymena';
+}
+
+export const AREAS = ['Ballymena', 'Broughshane', 'Ahoghill'];
 
 export const ROAD_CATEGORIES = {
-  motorway: { label: 'Motorway', xp: 200, weight: 5 },
-  trunk: { label: 'A-Road', xp: 150, weight: 4 },
-  scenic: { label: 'Scenic', xp: 250, weight: 4.5 },
-  city: { label: 'City', xp: 100, weight: 3.5 }
+  motorway: { label: 'Motorway', xp: 200, weight: 5.5 },
+  trunk: { label: 'Trunk', xp: 150, weight: 4.8 },
+  primary: { label: 'Main Road', xp: 120, weight: 4.5 },
+  secondary: { label: 'Secondary', xp: 100, weight: 4.2 },
+  tertiary: { label: 'Local Road', xp: 80, weight: 3.8 },
+  residential: { label: 'Street', xp: 60, weight: 3.5 },
+  unclassified: { label: 'Lane', xp: 60, weight: 3.4 },
+  pedestrian: { label: 'Walkway', xp: 50, weight: 3.2 },
+  service: { label: 'Access Road', xp: 40, weight: 3.0 }
 };
 
-export const NI_ROADS = [
-  // ── MOTORWAYS ──────────────────────────────────────────────────────────────
+/**
+ * Built-in fallback starter roads across Ballymena, Broughshane & Ahoghill.
+ * Replaced automatically with the COMPLETE OpenStreetMap road list when online.
+ */
+export const FALLBACK_ROADS = [
+  // ── BALLYMENA ──────────────────────────────────────────────────────────────
   {
-    id: 'm1-belfast-dungannon',
-    code: 'M1',
-    name: 'M1 Motorway (Belfast – Dungannon)',
-    county: 'Armagh',
-    counties: ['Antrim', 'Down', 'Armagh', 'Tyrone'],
-    category: 'motorway',
-    lengthKm: 61.2,
-    coords: [
-      [54.5945, -5.9398], [54.5812, -5.9690], [54.5600, -6.0030],
-      [54.5250, -6.0460], [54.4995, -6.0990], [54.4820, -6.1780],
-      [54.4680, -6.2710], [54.4580, -6.3450], [54.4550, -6.4320],
-      [54.4760, -6.5350], [54.4960, -6.6250], [54.5040, -6.7120]
-    ]
+    id: 'ballymena-ballymoney-street',
+    code: 'A26',
+    name: 'Ballymoney Street',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 0.42,
+    coords: [[54.8642, -6.2775], [54.8658, -6.2788], [54.8674, -6.2797]]
   },
   {
-    id: 'm2-belfast-ballymena',
-    code: 'M2',
-    name: 'M2 Motorway (Belfast – Antrim)',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'motorway',
-    lengthKm: 36.8,
-    coords: [
-      [54.6095, -5.9255], [54.6350, -5.9150], [54.6640, -5.9300],
-      [54.6820, -5.9680], [54.6940, -6.0210], [54.7020, -6.0980],
-      [54.7180, -6.1780], [54.7250, -6.2240], [54.7650, -6.2450],
-      [54.8230, -6.2480], [54.8620, -6.2450]
-    ]
+    id: 'ballymena-church-street',
+    code: 'ST',
+    name: 'Church Street',
+    area: 'Ballymena',
+    category: 'pedestrian',
+    lengthKm: 0.34,
+    coords: [[54.8642, -6.2775], [54.8634, -6.2762], [54.8622, -6.2750]]
   },
   {
-    id: 'm3-lagan-bridge',
-    code: 'M3',
-    name: 'M3 Lagan Bridge',
-    county: 'Down',
-    counties: ['Antrim', 'Down'],
-    category: 'motorway',
-    lengthKm: 2.1,
-    coords: [
-      [54.6095, -5.9255], [54.6062, -5.9165], [54.6038, -5.9040], [54.6020, -5.8895]
-    ]
+    id: 'ballymena-bridge-street',
+    code: 'ST',
+    name: 'Bridge Street',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 0.31,
+    coords: [[54.8622, -6.2750], [54.8608, -6.2742], [54.8596, -6.2738]]
   },
   {
-    id: 'm5-carrickfergus',
-    code: 'M5',
-    name: 'M5 Shore Road Approach',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'motorway',
+    id: 'ballymena-wellington-street',
+    code: 'ST',
+    name: 'Wellington Street',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 0.28,
+    coords: [[54.8634, -6.2762], [54.8642, -6.2796], [54.8648, -6.2826]]
+  },
+  {
+    id: 'ballymena-greenvale-street',
+    code: 'ST',
+    name: 'Greenvale Street',
+    area: 'Ballymena',
+    category: 'pedestrian',
+    lengthKm: 0.25,
+    coords: [[54.8648, -6.2826], [54.8635, -6.2800], [54.8626, -6.2772]]
+  },
+  {
+    id: 'ballymena-broughshane-street',
+    code: 'A42',
+    name: 'Broughshane Street',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 0.56,
+    coords: [[54.8642, -6.2775], [54.8646, -6.2738], [54.8650, -6.2695], [54.8655, -6.2652]]
+  },
+  {
+    id: 'ballymena-broughshane-road',
+    code: 'A42',
+    name: 'Broughshane Road',
+    area: 'Ballymena',
+    category: 'primary',
     lengthKm: 2.8,
     coords: [
-      [54.6640, -5.9300], [54.6710, -5.9100], [54.6790, -5.8930], [54.6870, -5.8790]
+      [54.8655, -6.2652], [54.8672, -6.2565], [54.8698, -6.2450],
+      [54.8732, -6.2335], [54.8758, -6.2240]
     ]
   },
   {
-    id: 'm12-portadown',
-    code: 'M12',
-    name: 'M12 Portadown Spur',
-    county: 'Armagh',
-    counties: ['Armagh'],
-    category: 'motorway',
+    id: 'ballymena-galgorm-road',
+    code: 'A42',
+    name: 'Galgorm Road',
+    area: 'Ballymena',
+    category: 'primary',
     lengthKm: 2.4,
     coords: [
-      [54.4580, -6.3450], [54.4480, -6.3820], [54.4390, -6.4180], [54.4260, -6.4470]
+      [54.8648, -6.2826], [54.8638, -6.2905], [54.8628, -6.2995],
+      [54.8620, -6.3095], [54.8615, -6.3190]
     ]
   },
   {
-    id: 'm22-randalstown',
-    code: 'M22',
-    name: 'M22 (Antrim – Randalstown)',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'motorway',
-    lengthKm: 9.2,
+    id: 'ballymena-larne-road',
+    code: 'A36',
+    name: 'Larne Road',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 1.9,
     coords: [
-      [54.7250, -6.2240], [54.7370, -6.2640], [54.7490, -6.3100], [54.7540, -6.3520]
+      [54.8596, -6.2738], [54.8576, -6.2665], [54.8555, -6.2580], [54.8532, -6.2490]
     ]
   },
   {
-    id: 'a12-westlink',
-    code: 'A12',
-    name: 'Belfast Westlink',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'city',
-    lengthKm: 4.5,
-    coords: [
-      [54.5812, -5.9690], [54.5910, -5.9480], [54.5985, -5.9410],
-      [54.6050, -5.9335], [54.6095, -5.9255]
-    ]
-  },
-
-  // ── COUNTY ANTRIM (SCENIC & TRUNK) ─────────────────────────────────────────
-  {
-    id: 'a2-causeway-coastal',
-    code: 'A2',
-    name: 'Causeway Coastal Route (Larne – Portrush)',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'scenic',
-    lengthKm: 82.0,
-    coords: [
-      [54.8505, -5.8165], [54.9180, -5.8620], [54.9960, -5.9860],
-      [55.0680, -6.0480], [55.1450, -6.0710], [55.2030, -6.1850],
-      [55.2040, -6.2410], [55.2350, -6.3220], [55.2340, -6.4180],
-      [55.2360, -6.5120], [55.2110, -6.5780], [55.2055, -6.6525]
-    ]
+    id: 'ballymena-queen-street',
+    code: 'ST',
+    name: 'Queen Street',
+    area: 'Ballymena',
+    category: 'secondary',
+    lengthKm: 0.45,
+    coords: [[54.8596, -6.2738], [54.8602, -6.2782], [54.8612, -6.2830]]
   },
   {
-    id: 'a2-belfast-larne',
-    code: 'A2',
-    name: 'Antrim Coast Road (Whiteabbey – Larne)',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'scenic',
-    lengthKm: 31.4,
-    coords: [
-      [54.6870, -5.8790], [54.7155, -5.8050], [54.7295, -5.7300],
-      [54.7730, -5.7240], [54.8120, -5.7710], [54.8505, -5.8165]
-    ]
+    id: 'ballymena-waveney-road',
+    code: 'RD',
+    name: 'Waveney Road',
+    area: 'Ballymena',
+    category: 'secondary',
+    lengthKm: 0.85,
+    coords: [[54.8612, -6.2830], [54.8625, -6.2885], [54.8648, -6.2918]]
   },
   {
-    id: 'a8-belfast-larne',
-    code: 'A8',
-    name: 'A8 Larne Harbour Road',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'trunk',
-    lengthKm: 28.0,
-    coords: [
-      [54.7020, -6.0200], [54.7490, -5.9820], [54.7890, -5.9250],
-      [54.8250, -5.8650], [54.8505, -5.8165]
-    ]
+    id: 'ballymena-high-street',
+    code: 'ST',
+    name: 'High Street',
+    area: 'Ballymena',
+    category: 'secondary',
+    lengthKm: 0.30,
+    coords: [[54.8658, -6.2788], [54.8655, -6.2752], [54.8646, -6.2738]]
   },
   {
-    id: 'a26-ballymena-coleraine',
+    id: 'ballymena-thomas-street',
+    code: 'ST',
+    name: 'Thomas Street',
+    area: 'Ballymena',
+    category: 'residential',
+    lengthKm: 0.28,
+    coords: [[54.8658, -6.2788], [54.8665, -6.2758], [54.8672, -6.2732]]
+  },
+  {
+    id: 'ballymena-ballymoney-road',
     code: 'A26',
-    name: 'A26 (Ballymena – Coleraine)',
-    county: 'Antrim',
-    counties: ['Antrim', 'Londonderry'],
-    category: 'trunk',
-    lengthKm: 44.5,
-    coords: [
-      [54.8620, -6.2450], [54.9220, -6.3100], [54.9850, -6.4100],
-      [55.0480, -6.5120], [55.0980, -6.5980], [55.1320, -6.6660]
-    ]
+    name: 'Ballymoney Road',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 1.65,
+    coords: [[54.8674, -6.2797], [54.8722, -6.2818], [54.8778, -6.2848], [54.8832, -6.2875]]
   },
   {
-    id: 'a43-glenarriff',
+    id: 'ballymena-cushendall-road',
     code: 'A43',
-    name: 'Glenarriff Scenic Drive',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'scenic',
-    lengthKm: 23.0,
-    coords: [
-      [54.8630, -6.2760], [54.9210, -6.1920], [54.9810, -6.1400],
-      [55.0390, -6.0850], [55.0680, -6.0480]
-    ]
+    name: 'Cushendall Road',
+    area: 'Ballymena',
+    category: 'primary',
+    lengthKm: 1.75,
+    coords: [[54.8672, -6.2732], [54.8720, -6.2695], [54.8780, -6.2650], [54.8842, -6.2610]]
   },
   {
-    id: 'a42-ballymena-carnlough',
-    code: 'A42',
-    name: 'A42 Slemish Road',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'scenic',
-    lengthKm: 24.8,
-    coords: [
-      [54.8635, -6.2700], [54.8780, -6.1680], [54.9180, -6.0900],
-      [54.9620, -6.0280], [54.9960, -5.9860]
-    ]
+    id: 'ballymena-dundermot-way',
+    code: 'RD',
+    name: 'Harryville - Henry Street',
+    area: 'Ballymena',
+    category: 'residential',
+    lengthKm: 0.52,
+    coords: [[54.8596, -6.2738], [54.8578, -6.2762], [54.8555, -6.2788]]
   },
   {
-    id: 'dark-hedges-road',
-    code: 'BREG',
-    name: 'Bregagh Road (The Dark Hedges)',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'scenic',
-    lengthKm: 4.2,
-    coords: [
-      [55.1250, -6.3650], [55.1348, -6.3806], [55.1460, -6.3950]
-    ]
-  },
-
-  // ── BELFAST CITY ROADS ─────────────────────────────────────────────────────
-  {
-    id: 'belfast-lisburn-rd',
-    code: 'A1',
-    name: 'Lisburn Road',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'city',
-    lengthKm: 4.1,
-    coords: [
-      [54.5912, -5.9325], [54.5815, -5.9445], [54.5712, -5.9558], [54.5618, -5.9672]
-    ]
+    id: 'ballymena-wakehurst-road',
+    code: 'RD',
+    name: 'Wakehurst Road',
+    area: 'Ballymena',
+    category: 'residential',
+    lengthKm: 0.90,
+    coords: [[54.8555, -6.2788], [54.8520, -6.2815], [54.8492, -6.2838]]
   },
   {
-    id: 'belfast-malone-rd',
-    code: 'B103',
-    name: 'Malone Road',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'city',
-    lengthKm: 4.6,
-    coords: [
-      [54.5835, -5.9355], [54.5740, -5.9430], [54.5625, -5.9502], [54.5520, -5.9555]
-    ]
-  },
-  {
-    id: 'belfast-ormeau-rd',
-    code: 'A24',
-    name: 'Ormeau Road',
-    county: 'Down',
-    counties: ['Antrim', 'Down'],
-    category: 'city',
+    id: 'ballymena-m2-bypass',
+    code: 'M2',
+    name: 'M2 Ballymena Bypass',
+    area: 'Ballymena',
+    category: 'motorway',
     lengthKm: 3.4,
     coords: [
-      [54.5930, -5.9245], [54.5830, -5.9210], [54.5735, -5.9185], [54.5638, -5.9140]
-    ]
-  },
-  {
-    id: 'belfast-newtownards-rd',
-    code: 'A20',
-    name: 'Newtownards Road',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'city',
-    lengthKm: 5.2,
-    coords: [
-      [54.5980, -5.9165], [54.5975, -5.8990], [54.5960, -5.8760], [54.5920, -5.8520]
-    ]
-  },
-  {
-    id: 'belfast-antrim-rd',
-    code: 'A6',
-    name: 'Antrim Road',
-    county: 'Antrim',
-    counties: ['Antrim'],
-    category: 'city',
-    lengthKm: 5.8,
-    coords: [
-      [54.6065, -5.9325], [54.6190, -5.9410], [54.6330, -5.9485], [54.6480, -5.9565]
+      [54.8455, -6.2560], [54.8535, -6.2455], [54.8625, -6.2420],
+      [54.8715, -6.2415], [54.8805, -6.2480]
     ]
   },
 
-  // ── COUNTY DOWN ────────────────────────────────────────────────────────────
+  // ── BROUGHSHANE ────────────────────────────────────────────────────────────
   {
-    id: 'a1-lisburn-newry',
-    code: 'A1',
-    name: 'A1 Corridor (Lisburn – Newry)',
-    county: 'Down',
-    counties: ['Antrim', 'Down', 'Armagh'],
-    category: 'trunk',
-    lengthKm: 51.0,
+    id: 'broughshane-main-street',
+    code: 'A42',
+    name: 'Main Street',
+    area: 'Broughshane',
+    category: 'primary',
+    lengthKm: 1.05,
     coords: [
-      [54.5130, -6.0480], [54.4580, -6.0780], [54.4120, -6.1210],
-      [54.3490, -6.2010], [54.2890, -6.2650], [54.2250, -6.3080],
-      [54.1755, -6.3385], [54.1310, -6.3520]
+      [54.8780, -6.2215], [54.8808, -6.2165], [54.8832, -6.2112], [54.8855, -6.2055]
     ]
   },
   {
-    id: 'a2-ards-peninsula',
-    code: 'A2',
-    name: 'Ards Peninsula Loop',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'scenic',
-    lengthKm: 48.5,
+    id: 'broughshane-raceview-road',
+    code: 'RD',
+    name: 'Raceview Road',
+    area: 'Broughshane',
+    category: 'secondary',
+    lengthKm: 1.35,
     coords: [
-      [54.6595, -5.6685], [54.6455, -5.5410], [54.5850, -5.4920],
-      [54.5020, -5.4680], [54.4210, -5.5120], [54.3820, -5.5540],
-      [54.4420, -5.6200], [54.5120, -5.6620], [54.5910, -5.6950]
+      [54.8832, -6.2112], [54.8868, -6.2145], [54.8902, -6.2178]
     ]
   },
   {
-    id: 'a2-mourne-coast',
-    code: 'A2',
-    name: 'Mourne Coastal Road (Newcastle – Warrenpoint)',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'scenic',
-    lengthKm: 36.2,
+    id: 'broughshane-knockan-road',
+    code: 'RD',
+    name: 'Knockan Road',
+    area: 'Broughshane',
+    category: 'secondary',
+    lengthKm: 1.4,
     coords: [
-      [54.2130, -5.8900], [54.1650, -5.8980], [54.1120, -5.9480],
-      [54.0630, -6.0060], [54.0750, -6.1120], [54.0980, -6.1850],
-      [54.1010, -6.2520]
+      [54.8808, -6.2165], [54.8778, -6.2102], [54.8745, -6.2035]
     ]
   },
   {
-    id: 'a24-belfast-newcastle',
-    code: 'A24',
-    name: 'A24 (Belfast – Newcastle)',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'trunk',
-    lengthKm: 45.0,
+    id: 'broughshane-ballygarvey-road',
+    code: 'RD',
+    name: 'Ballygarvey Road',
+    area: 'Broughshane',
+    category: 'tertiary',
+    lengthKm: 1.15,
     coords: [
-      [54.5638, -5.9140], [54.5120, -5.8920], [54.4620, -5.8750],
-      [54.3950, -5.8820], [54.3310, -5.9120], [54.2680, -5.9160],
-      [54.2130, -5.8900]
+      [54.8780, -6.2215], [54.8740, -6.2202], [54.8698, -6.2190]
     ]
   },
   {
-    id: 'a25-downpatrick-newry',
-    code: 'A25',
-    name: 'A25 (Downpatrick – Newry)',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'trunk',
-    lengthKm: 44.2,
+    id: 'broughshane-carnlough-road',
+    code: 'A42',
+    name: 'Carnlough Road',
+    area: 'Broughshane',
+    category: 'primary',
+    lengthKm: 1.5,
     coords: [
-      [54.3280, -5.7160], [54.2890, -5.8020], [54.2420, -5.8620],
-      [54.2250, -5.9580], [54.2110, -6.0620], [54.1980, -6.1820],
-      [54.1755, -6.3385]
+      [54.8855, -6.2055], [54.8888, -6.1985], [54.8920, -6.1905]
     ]
   },
   {
-    id: 'a20-belfast-newtownards',
-    code: 'A20',
-    name: 'A20 (Dundonald – Newtownards)',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'trunk',
-    lengthKm: 13.5,
+    id: 'broughshane-slemish-lane',
+    code: 'LN',
+    name: 'Braid Valley Road',
+    area: 'Broughshane',
+    category: 'residential',
+    lengthKm: 0.72,
     coords: [
-      [54.5920, -5.8520], [54.5900, -5.7980], [54.5880, -5.7450], [54.5910, -5.6950]
-    ]
-  },
-  {
-    id: 'b27-spelfa-pass',
-    code: 'B27',
-    name: 'Spelga Pass (Mourne Mountains)',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'scenic',
-    lengthKm: 22.0,
-    coords: [
-      [54.0630, -6.0060], [54.1150, -6.0180], [54.1650, -6.0580],
-      [54.2050, -6.0820], [54.2180, -6.1220]
-    ]
-  },
-  {
-    id: 'a2-belfast-bangor',
-    code: 'A2',
-    name: 'A2 Belfast – Bangor Bypass',
-    county: 'Down',
-    counties: ['Down'],
-    category: 'trunk',
-    lengthKm: 19.6,
-    coords: [
-      [54.6020, -5.8895], [54.6210, -5.8520], [54.6410, -5.8180],
-      [54.6520, -5.7680], [54.6595, -5.6685]
+      [54.8832, -6.2112], [54.8842, -6.2060], [54.8812, -6.2045]
     ]
   },
 
-  // ── COUNTY ARMAGH ──────────────────────────────────────────────────────────
+  // ── AHOGHILL ───────────────────────────────────────────────────────────────
   {
-    id: 'a3-armagh-portadown',
-    code: 'A3',
-    name: 'A3 (Portadown – Armagh)',
-    county: 'Armagh',
-    counties: ['Armagh'],
-    category: 'trunk',
-    lengthKm: 17.5,
-    coords: [
-      [54.4260, -6.4470], [54.4040, -6.5120], [54.3790, -6.5820], [54.3503, -6.6528]
-    ]
+    id: 'ahoghill-church-street',
+    code: 'A42',
+    name: 'Church Street',
+    area: 'Ahoghill',
+    category: 'primary',
+    lengthKm: 0.65,
+    coords: [[54.8665, -6.3420], [54.8662, -6.3478], [54.8658, -6.3525]]
   },
   {
-    id: 'a28-armagh-newry',
-    code: 'A28',
-    name: 'A28 (Armagh – Newry)',
-    county: 'Armagh',
-    counties: ['Armagh'],
-    category: 'trunk',
-    lengthKm: 31.8,
-    coords: [
-      [54.3503, -6.6528], [54.2980, -6.5920], [54.2620, -6.5120],
-      [54.2210, -6.4180], [54.1755, -6.3385]
-    ]
+    id: 'ahoghill-main-street',
+    code: 'A42',
+    name: 'Main Street',
+    area: 'Ahoghill',
+    category: 'primary',
+    lengthKm: 0.58,
+    coords: [[54.8658, -6.3525], [54.8648, -6.3578], [54.8638, -6.3628]]
   },
   {
-    id: 'a29-armagh-dungannon',
-    code: 'A29',
-    name: 'A29 (Armagh – Dungannon)',
-    county: 'Armagh',
-    counties: ['Armagh', 'Tyrone'],
-    category: 'trunk',
-    lengthKm: 22.4,
-    coords: [
-      [54.3503, -6.6528], [54.3980, -6.6820], [54.4510, -6.7180], [54.5040, -6.7680]
-    ]
+    id: 'ahoghill-ballymena-road',
+    code: 'A42',
+    name: 'Ballymena Road',
+    area: 'Ahoghill',
+    category: 'primary',
+    lengthKm: 1.45,
+    coords: [[54.8615, -6.3225], [54.8635, -6.3302], [54.8655, -6.3375], [54.8665, -6.3420]]
   },
   {
-    id: 'b113-slieve-gullion',
-    code: 'B113',
-    name: 'Ring of Gullion Scenic Route',
-    county: 'Armagh',
-    counties: ['Armagh'],
-    category: 'scenic',
-    lengthKm: 26.0,
-    coords: [
-      [54.1310, -6.3520], [54.1220, -6.4180], [54.1180, -6.4820],
-      [54.1480, -6.5280], [54.1850, -6.4950], [54.1755, -6.3980]
-    ]
-  },
-
-  // ── COUNTY LONDONDERRY / DERRY ─────────────────────────────────────────────
-  {
-    id: 'a6-glenshane-pass',
-    code: 'A6',
-    name: 'A6 Glenshane Pass (Toome – Derry)',
-    county: 'Londonderry',
-    counties: ['Antrim', 'Londonderry'],
-    category: 'scenic',
-    lengthKm: 62.5,
-    coords: [
-      [54.7540, -6.3520], [54.7620, -6.4580], [54.7980, -6.5920],
-      [54.8350, -6.6780], [54.8720, -6.7520], [54.9180, -6.8280],
-      [54.9620, -6.9680], [54.9850, -7.1250], [54.9966, -7.3086]
-    ]
+    id: 'ahoghill-glebe-road',
+    code: 'RD',
+    name: 'Glebe Road',
+    area: 'Ahoghill',
+    category: 'secondary',
+    lengthKm: 1.05,
+    coords: [[54.8658, -6.3525], [54.8698, -6.3555], [54.8738, -6.3585]]
   },
   {
-    id: 'a2-coleraine-derry',
-    code: 'A2',
-    name: 'A2 Causeway West (Coleraine – Derry)',
-    county: 'Londonderry',
-    counties: ['Londonderry'],
-    category: 'scenic',
-    lengthKm: 52.0,
-    coords: [
-      [55.1320, -6.6660], [55.1620, -6.7680], [55.1670, -6.8120],
-      [55.1020, -6.8680], [55.0520, -6.9520], [55.0480, -7.0820],
-      [55.0320, -7.2120], [54.9966, -7.3086]
-    ]
+    id: 'ahoghill-straid-road',
+    code: 'RD',
+    name: 'Straid Road',
+    area: 'Ahoghill',
+    category: 'tertiary',
+    lengthKm: 1.25,
+    coords: [[54.8648, -6.3578], [54.8602, -6.3595], [54.8555, -6.3612]]
   },
   {
-    id: 'a29-cookstown-coleraine',
-    code: 'A29',
-    name: 'A29 Mid-Ulster North (Cookstown – Coleraine)',
-    county: 'Londonderry',
-    counties: ['Tyrone', 'Londonderry'],
-    category: 'trunk',
-    lengthKm: 53.0,
-    coords: [
-      [54.6460, -6.7450], [54.7180, -6.7120], [54.7950, -6.6980],
-      [54.8680, -6.6780], [54.9620, -6.6520], [55.0520, -6.6580],
-      [55.1320, -6.6660]
-    ]
-  },
-  {
-    id: 'a37-coleraine-limavady',
-    code: 'A37',
-    name: 'A37 Mountain Road',
-    county: 'Londonderry',
-    counties: ['Londonderry'],
-    category: 'trunk',
-    lengthKm: 21.4,
-    coords: [
-      [55.1320, -6.6660], [55.1080, -6.7480], [55.0760, -6.8480], [55.0520, -6.9520]
-    ]
-  },
-
-  // ── COUNTY TYRONE ──────────────────────────────────────────────────────────
-  {
-    id: 'a4-dungannon-enniskillen',
-    code: 'A4',
-    name: 'A4 (Dungannon – Fermanagh Border)',
-    county: 'Tyrone',
-    counties: ['Tyrone', 'Fermanagh'],
-    category: 'trunk',
-    lengthKm: 64.0,
-    coords: [
-      [54.5040, -6.7680], [54.4820, -6.8720], [54.4580, -6.9850],
-      [54.4320, -7.1120], [54.4120, -7.2350], [54.3880, -7.3680],
-      [54.3650, -7.5020], [54.3450, -7.6380]
-    ]
-  },
-  {
-    id: 'a5-omagh-derry',
-    code: 'A5',
-    name: 'A5 (Omagh – Strabane – Derry)',
-    county: 'Tyrone',
-    counties: ['Tyrone', 'Londonderry'],
-    category: 'trunk',
-    lengthKm: 55.0,
-    coords: [
-      [54.5990, -7.3020], [54.6820, -7.3450], [54.7650, -7.4020],
-      [54.8280, -7.4680], [54.9020, -7.4120], [54.9620, -7.3520],
-      [54.9966, -7.3086]
-    ]
-  },
-  {
-    id: 'a505-omagh-cookstown',
-    code: 'A505',
-    name: 'A505 Sperrins Crossing',
-    county: 'Tyrone',
-    counties: ['Tyrone'],
-    category: 'scenic',
-    lengthKm: 42.0,
-    coords: [
-      [54.5990, -7.3020], [54.6120, -7.1720], [54.6280, -7.0280],
-      [54.6350, -6.8850], [54.6460, -6.7450]
-    ]
-  },
-  {
-    id: 'a29-dungannon-cookstown',
-    code: 'A29',
-    name: 'A29 (Dungannon – Cookstown)',
-    county: 'Tyrone',
-    counties: ['Tyrone'],
-    category: 'trunk',
-    lengthKm: 18.0,
-    coords: [
-      [54.5040, -6.7680], [54.5520, -6.7580], [54.5980, -6.7500], [54.6460, -6.7450]
-    ]
-  },
-
-  // ── COUNTY FERMANAGH ───────────────────────────────────────────────────────
-  {
-    id: 'a32-enniskillen-omagh',
-    code: 'A32',
-    name: 'A32 (Enniskillen – Omagh)',
-    county: 'Fermanagh',
-    counties: ['Fermanagh', 'Tyrone'],
-    category: 'trunk',
-    lengthKm: 44.0,
-    coords: [
-      [54.3450, -7.6380], [54.4020, -7.5620], [54.4580, -7.4750],
-      [54.5180, -7.3920], [54.5680, -7.3380], [54.5990, -7.3020]
-    ]
-  },
-  {
-    id: 'a46-lough-erne-south',
-    code: 'A46',
-    name: 'A46 Lough Erne Shore (Enniskillen – Belleek)',
-    county: 'Fermanagh',
-    counties: ['Fermanagh'],
-    category: 'scenic',
-    lengthKm: 39.5,
-    coords: [
-      [54.3450, -7.6380], [54.3880, -7.7280], [54.4380, -7.8120],
-      [54.4620, -7.9120], [54.4780, -8.0250], [54.4820, -8.0880]
-    ]
-  },
-  {
-    id: 'a47-lough-erne-north',
-    code: 'A47',
-    name: 'A47 Lower Lough Erne Drive',
-    county: 'Fermanagh',
-    counties: ['Fermanagh'],
-    category: 'scenic',
-    lengthKm: 41.0,
-    coords: [
-      [54.4820, -8.0880], [54.5280, -7.9920], [54.5380, -7.8680],
-      [54.5120, -7.7420], [54.4680, -7.6680], [54.4120, -7.6280]
-    ]
-  },
-  {
-    id: 'a4-belcoo-cuilcagh',
-    code: 'A4',
-    name: 'A4 Cuilcagh & Marble Arch Road',
-    county: 'Fermanagh',
-    counties: ['Fermanagh'],
-    category: 'scenic',
-    lengthKm: 20.5,
-    coords: [
-      [54.3450, -7.6380], [54.3020, -7.7020], [54.2580, -7.7820], [54.2910, -7.8580]
-    ]
+    id: 'ahoghill-cullybackey-road',
+    code: 'RD',
+    name: 'Cullybackey Road',
+    area: 'Ahoghill',
+    category: 'secondary',
+    lengthKm: 1.30,
+    coords: [[54.8662, -6.3478], [54.8712, -6.3468], [54.8768, -6.3455]]
   }
 ];
 
-export const NI_LANDMARKS = [
+export const LOCAL_LANDMARKS = [
   {
-    id: 'giants-causeway',
-    name: "Giant's Causeway",
-    county: 'Antrim',
-    lat: 55.2408,
-    lng: -6.5116,
-    xp: 200,
-    fact: 'Around 40,000 interlocking basalt columns formed by an ancient volcanic fissure eruption.'
+    id: 'ballymena-town-hall',
+    name: 'The Braid & Town Hall',
+    area: 'Ballymena',
+    lat: 54.8628,
+    lng: -6.2768,
+    xp: 120,
+    fact: 'Ballymena’s civic heart and arts centre sitting along Bridge Street.'
   },
   {
-    id: 'dark-hedges',
-    name: 'The Dark Hedges',
-    county: 'Antrim',
-    lat: 55.1348,
-    lng: -6.3806,
+    id: 'peoples-park',
+    name: "People's Park",
+    area: 'Ballymena',
+    lat: 54.8682,
+    lng: -6.2832,
+    xp: 100,
+    fact: 'A historic Victorian park with duck pond and tree-lined walking paths.'
+  },
+  {
+    id: 'ballymena-showgrounds',
+    name: 'Ballymena Showgrounds',
+    area: 'Ballymena',
+    lat: 54.8608,
+    lng: -6.2655,
+    xp: 110,
+    fact: 'Home of Ballymena United FC and the annual Antrim Agricultural Show.'
+  },
+  {
+    id: 'ecos-centre',
+    name: 'ECOS Centre',
+    area: 'Ballymena',
+    lat: 54.8572,
+    lng: -6.2448,
+    xp: 120,
+    fact: 'Surrounded by wetland nature trails on the eastern edge of Ballymena.'
+  },
+  {
+    id: 'galgorm-castle',
+    name: 'Galgorm Castle',
+    area: 'Ballymena',
+    lat: 54.8548,
+    lng: -6.3185,
     xp: 150,
-    fact: 'An iconic avenue of beech trees planted by the Stuart family in the 18th century.'
+    fact: 'A 17th-century Plantation castle set in wooded grounds along the River Maine.'
   },
   {
-    id: 'carrick-a-rede',
-    name: 'Carrick-a-Rede Rope Bridge',
-    county: 'Antrim',
-    lat: 55.2392,
+    id: 'gracehill-village',
+    name: 'Gracehill Moravian Village',
+    area: 'Ahoghill',
+    lat: 54.8576,
     lng: -6.3324,
-    xp: 150,
-    fact: 'Suspended 30 metres above the Atlantic Ocean, linking the mainland to Carrickarede Island.'
-  },
-  {
-    id: 'dunluce-castle',
-    name: 'Dunluce Castle',
-    county: 'Antrim',
-    lat: 55.2110,
-    lng: -6.5780,
-    xp: 150,
-    fact: 'A dramatic medieval castle perched on sheer basalt cliffs along the North Antrim coast.'
-  },
-  {
-    id: 'titanic-belfast',
-    name: 'Titanic Belfast',
-    county: 'Down',
-    lat: 54.6080,
-    lng: -5.9098,
-    xp: 120,
-    fact: 'Standing on the slipways where the RMS Titanic was built in the Harland & Wolff shipyard.'
-  },
-  {
-    id: 'scrabo-tower',
-    name: 'Scrabo Tower',
-    county: 'Down',
-    lat: 54.5812,
-    lng: -5.7131,
-    xp: 120,
-    fact: 'Built in 1857 overlooking Strangford Lough and the northern Ards Peninsula.'
-  },
-  {
-    id: 'slieve-donard',
-    name: 'Slieve Donard & Mournes',
-    county: 'Down',
-    lat: 54.1802,
-    lng: -5.9209,
-    xp: 200,
-    fact: 'The highest peak in Northern Ireland at 850 metres, sweeping right down to the sea.'
-  },
-  {
-    id: 'mussenden-temple',
-    name: 'Mussenden Temple',
-    county: 'Londonderry',
-    lat: 55.1670,
-    lng: -6.8120,
     xp: 180,
-    fact: 'Perched high on the cliff edge of Downhill Demesne with views across Benone Strand.'
+    fact: 'A UNESCO World Heritage Moravian settlement founded in 1759.'
   },
   {
-    id: 'peace-bridge',
-    name: 'Peace Bridge, Derry',
-    county: 'Londonderry',
-    lat: 54.9966,
-    lng: -7.3186,
+    id: 'broughshane-diamond',
+    name: 'Broughshane Village Green',
+    area: 'Broughshane',
+    lat: 54.8814,
+    lng: -6.2156,
+    xp: 140,
+    fact: 'Known as the Garden Village of Ulster for its famous floral displays.'
+  },
+  {
+    id: 'houstons-mill',
+    name: "Houston's Mill",
+    area: 'Broughshane',
+    lat: 54.8842,
+    lng: -6.2088,
     xp: 150,
-    fact: 'A graceful S-shaped cycle and footbridge spanning the River Foyle.'
+    fact: 'Historic flax and corn mill beside the River Braid in Broughshane.'
   },
   {
-    id: 'armagh-observatory',
-    name: 'Armagh Observatory',
-    county: 'Armagh',
-    lat: 54.3531,
-    lng: -6.6498,
-    xp: 130,
-    fact: 'Founded in 1790, keeping the longest continuous weather record in Northern Ireland.'
-  },
-  {
-    id: 'enniskillen-castle',
-    name: 'Enniskillen Castle',
-    county: 'Fermanagh',
-    lat: 54.3455,
-    lng: -7.6416,
+    id: 'raceview-mill',
+    name: 'Raceview Mill',
+    area: 'Broughshane',
+    lat: 54.8895,
+    lng: -6.2165,
     xp: 160,
-    fact: 'Guarding the strategic water crossing between Upper and Lower Lough Erne for nearly 600 years.'
+    fact: 'Restored historic woollen mill along Raceview Road.'
   },
   {
-    id: 'marble-arch-caves',
-    name: 'Marble Arch Caves',
-    county: 'Fermanagh',
-    lat: 54.2580,
-    lng: -7.7820,
-    xp: 180,
-    fact: 'Part of the Cuilcagh Lakelands UNESCO Global Geopark with subterranean rivers and caverns.'
+    id: 'ahoghill-diamond',
+    name: 'Ahoghill Diamond',
+    area: 'Ahoghill',
+    lat: 54.8658,
+    lng: -6.3525,
+    xp: 140,
+    fact: 'The central crossroads of Ahoghill linking Ballymena, Randalstown and Cullybackey.'
   }
 ];
 
 export const ACHIEVEMENTS = [
-  {
-    id: 'first-road',
-    title: 'First Road Cleared',
-    desc: 'Complete your very first Northern Ireland road.',
-    target: 1,
-    metric: 'roads',
-    xp: 100
-  },
-  {
-    id: 'five-roads',
-    title: 'Finding Your Bearings',
-    desc: 'Complete 5 different roads across Northern Ireland.',
-    target: 5,
-    metric: 'roads',
-    xp: 200
-  },
-  {
-    id: 'ten-roads',
-    title: 'Road Warrior',
-    desc: 'Complete 10 roads and lift the fog.',
-    target: 10,
-    metric: 'roads',
-    xp: 350
-  },
-  {
-    id: 'halfway',
-    title: 'Halfway Across Ulster',
-    desc: 'Complete 50% of all tracked NI roads.',
-    target: Math.ceil(NI_ROADS.length / 2),
-    metric: 'roads',
-    xp: 750
-  },
-  {
-    id: 'all-roads',
-    title: 'Legend of Northern Ireland',
-    desc: 'Travel every single tracked road in Northern Ireland.',
-    target: NI_ROADS.length,
-    metric: 'roads',
-    xp: 2000
-  },
-  {
-    id: 'six-counties',
-    title: 'All Six Counties',
-    desc: 'Complete at least one road in all 6 counties.',
-    target: 6,
-    metric: 'counties',
-    xp: 500
-  },
-  {
-    id: 'causeway-cruiser',
-    title: 'Causeway Cruiser',
-    desc: 'Drive the A2 Causeway Coastal Route.',
-    target: 1,
-    metric: 'specific',
-    roadId: 'a2-causeway-coastal',
-    xp: 300
-  },
-  {
-    id: 'glenshane-navigator',
-    title: 'Glenshane Navigator',
-    desc: 'Cross the A6 Glenshane Pass.',
-    target: 1,
-    metric: 'specific',
-    roadId: 'a6-glenshane-pass',
-    xp: 250
-  },
-  {
-    id: 'm1-commuter',
-    title: 'M1 Express',
-    desc: 'Complete the M1 Motorway from Belfast to Dungannon.',
-    target: 1,
-    metric: 'specific',
-    roadId: 'm1-belfast-dungannon',
-    xp: 250
-  },
-  {
-    id: 'mourne-runner',
-    title: 'Mourne Explorer',
-    desc: 'Complete the Mourne Coastal Road or Spelga Pass.',
-    target: 1,
-    metric: 'anyRoad',
-    roadIds: ['a2-mourne-coast', 'b27-spelfa-pass'],
-    xp: 250
-  },
-  {
-    id: 'lough-erne-drifter',
-    title: 'Lough Erne Explorer',
-    desc: 'Complete a scenic shore road around Lough Erne.',
-    target: 1,
-    metric: 'anyRoad',
-    roadIds: ['a46-lough-erne-south', 'a47-lough-erne-north'],
-    xp: 250
-  },
-  {
-    id: 'distance-50',
-    title: 'Fifty Kilometre Club',
-    desc: 'Log 50 km of travelled road distance.',
-    target: 50,
-    metric: 'distanceKm',
-    xp: 150
-  },
-  {
-    id: 'distance-250',
-    title: 'Grand Tourer',
-    desc: 'Log 250 km of travelled road distance.',
-    target: 250,
-    metric: 'distanceKm',
-    xp: 400
-  },
-  {
-    id: 'landmark-3',
-    title: 'Sightseer',
-    desc: 'Reveal 3 iconic landmarks through the fog.',
-    target: 3,
-    metric: 'landmarks',
-    xp: 200
-  },
-  {
-    id: 'landmark-all',
-    title: 'NI Historian',
-    desc: 'Discover all 12 hidden Northern Ireland landmarks.',
-    target: NI_LANDMARKS.length,
-    metric: 'landmarks',
-    xp: 1000
-  },
-  {
-    id: 'rain-driver',
-    title: 'True NI Weather',
-    desc: 'Complete a road while rain is falling on screen.',
-    target: 1,
-    metric: 'rainRoad',
-    xp: 200
-  },
-  {
-    id: 'battery-saver',
-    title: 'Long Haul Saver',
-    desc: 'Try the upside-down OLED battery saver mode.',
-    target: 1,
-    metric: 'batterySaverUsed',
-    xp: 50
-  }
+  { id: 'first-road', title: 'First Street Cleared', desc: 'Complete your first road (90%+ travelled).', target: 1, metric: 'roads', xp: 80 },
+  { id: 'five-roads', title: 'Local Walker', desc: 'Complete 5 streets across the area.', target: 5, metric: 'roads', xp: 150 },
+  { id: 'fifteen-roads', title: 'Town Explorer', desc: 'Complete 15 roads.', target: 15, metric: 'roads', xp: 300 },
+  { id: 'fifty-roads', title: 'Street Sweep', desc: 'Complete 50 roads in Ballymena, Broughshane or Ahoghill.', target: 50, metric: 'roads', xp: 600 },
+  { id: 'hundred-roads', title: 'Century Club', desc: 'Complete 100 roads!', target: 100, metric: 'roads', xp: 1200 },
+  { id: 'halfway', title: 'Halfway There', desc: 'Complete 50% of all loaded streets.', target: 50, metric: 'pct', xp: 1000 },
+  { id: 'all-roads', title: 'Legend of Ballymena', desc: 'Travel every single road across Ballymena, Broughshane & Ahoghill!', target: 100, metric: 'pct', xp: 2500 },
+  { id: 'all-three-areas', title: 'Tri-Town Tour', desc: 'Complete at least one road in Ballymena, Broughshane & Ahoghill.', target: 3, metric: 'areas', xp: 350 },
+  { id: 'dist-5', title: 'First 5 km', desc: 'Log 5 km on foot or by car.', target: 5, metric: 'distanceKm', xp: 120 },
+  { id: 'dist-25', title: '25 km Strider', desc: 'Log 25 km exploring local roads.', target: 25, metric: 'distanceKm', xp: 350 },
+  { id: 'dist-100', title: '100 km Explorer', desc: 'Log 100 km exploring.', target: 100, metric: 'distanceKm', xp: 800 },
+  { id: 'lm-3', title: 'Local Historian', desc: 'Reveal 3 local landmarks through the fog.', target: 3, metric: 'landmarks', xp: 200 },
+  { id: 'lm-all', title: 'Every Landmark Found', desc: 'Discover all 10 landmarks across the three towns.', target: LOCAL_LANDMARKS.length, metric: 'landmarks', xp: 750 },
+  { id: 'rain-walker', title: 'True Ulster Weather', desc: 'Complete a road while rain is falling on screen.', target: 1, metric: 'rainRoad', xp: 180 },
+  { id: 'saver-used', title: 'Pocket Explorer', desc: 'Use the upside-down OLED battery saver mode.', target: 1, metric: 'batterySaverUsed', xp: 50 }
 ];
 
 export const DEMO_ROUTES = [
   {
-    id: 'belfast-quick',
-    name: 'Belfast City Loop',
-    desc: 'Short quick test around Westlink, M3, Ormeau & Malone',
-    roadIds: ['a12-westlink', 'm3-lagan-bridge', 'belfast-lisburn-rd', 'belfast-ormeau-rd']
+    id: 'ballymena-centre',
+    name: 'Ballymena Town Centre Loop',
+    desc: 'Ballymoney Street, Church Street, Bridge Street & Wellington Street',
+    area: 'Ballymena',
+    keywords: ['Ballymoney Street', 'Church Street', 'Bridge Street', 'Wellington Street']
   },
   {
-    id: 'causeway-coast',
-    name: 'Causeway Coastal Tour',
-    desc: 'Larne north past the Glens, Carrick-a-Rede & Giant\'s Causeway',
-    roadIds: ['a2-causeway-coastal', 'dark-hedges-road']
+    id: 'broughshane-village',
+    name: 'Broughshane Village Walk',
+    desc: 'Main Street, Raceview Road & Knockan Road',
+    area: 'Broughshane',
+    keywords: ['Main Street', 'Raceview Road', 'Knockan Road']
   },
   {
-    id: 'm1-west',
-    name: 'M1 Westbound Run',
-    desc: 'Belfast straight across to Dungannon',
-    roadIds: ['m1-belfast-dungannon']
+    id: 'ahoghill-village',
+    name: 'Ahoghill Village Walk',
+    desc: 'Church Street, Main Street & Glebe Road',
+    area: 'Ahoghill',
+    keywords: ['Church Street', 'Main Street', 'Glebe Road']
   },
   {
-    id: 'mournes',
-    name: 'Mourne Mountains Run',
-    desc: 'Coastal road beneath Slieve Donard & over Spelga Pass',
-    roadIds: ['a2-mourne-coast', 'b27-spelfa-pass']
-  },
-  {
-    id: 'fermanagh-lakes',
-    name: 'Lough Erne Escape',
-    desc: 'Enniskillen Castle & the Marble Arch Caves road',
-    roadIds: ['a4-belcoo-cuilcagh', 'a46-lough-erne-south']
+    id: 'broughshane-corridor',
+    name: 'Ballymena → Broughshane Run',
+    desc: 'Broughshane Street along Broughshane Road into the village',
+    area: 'Ballymena',
+    keywords: ['Broughshane Street', 'Broughshane Road']
   }
 ];
 
 export const RANKS = [
-  { name: 'Learner Driver', minXp: 0 },
-  { name: 'Backroad Scout', minXp: 250 },
-  { name: 'County Explorer', minXp: 700 },
-  { name: 'Coastal Pathfinder', minXp: 1400 },
-  { name: 'Ulster Navigator', minXp: 2400 },
-  { name: 'NI Road Legend', minXp: 3800 }
+  { name: 'Pavement Rookie', minXp: 0 },
+  { name: 'Braid Stroller', minXp: 200 },
+  { name: 'Estate Scout', minXp: 550 },
+  { name: 'Village Pathfinder', minXp: 1100 },
+  { name: 'Mid-Antrim Explorer', minXp: 2000 },
+  { name: 'Ballymena Legend', minXp: 3500 }
 ];
