@@ -138,7 +138,7 @@ function getCompletionThreshold() {
 function getGpsToleranceKm() {
   const m = typeof state.settings.gpsToleranceMeters === 'number'
     ? state.settings.gpsToleranceMeters
-    : 30;
+    : 12;
   return m / 1000;
 }
 
@@ -1058,8 +1058,8 @@ function renderStatsTab(body) {
         <div class="stat-lbl">Distance Travelled</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-val">${Math.round(getCompletionThreshold() * 100)}% / ${state.settings.gpsToleranceMeters || 30}m</div>
-        <div class="stat-lbl">Complete / Wiggle</div>
+        <div class="stat-val">${Math.round(getCompletionThreshold() * 100)}% / ${state.settings.gpsToleranceMeters || 12}m</div>
+        <div class="stat-lbl">Complete / Tolerance</div>
       </div>
       <div class="stat-tile">
         <div class="stat-val">${state.unlockedAchievements.length} / ${ACHIEVEMENTS.length}</div>
@@ -1081,7 +1081,7 @@ function renderStatsTab(body) {
       ${state.dailyChallengeDone ? '' : `<button class="mini-btn accent" id="drive-daily-btn" type="button">Go</button>`}
     </div>` : ''}
 
-    <div class="section-heading">Towns Progress (${roadSourceLabel})</div>
+    <div class="section-heading">Towns Progress · ${roadSourceLabel}</div>
     <div class="county-list">${areaRows}</div>
   `;
 
@@ -1246,10 +1246,10 @@ function renderSettingsTab(body) {
 
       <div class="setting-row">
         <div>
-          <div class="setting-label">Pavement Wiggle Room</div>
-          <div class="setting-sub">${s.gpsToleranceMeters || 30} m off-road tolerance</div>
+          <div class="setting-label">Pavement Tolerance</div>
+          <div class="setting-sub">${s.gpsToleranceMeters || 12} m off-road wiggle room</div>
         </div>
-        <input type="range" id="opt-tolerance" min="15" max="60" step="5" value="${s.gpsToleranceMeters || 30}" />
+        <input type="range" id="opt-tolerance" min="6" max="30" step="2" value="${s.gpsToleranceMeters || 12}" />
       </div>
 
       <div class="setting-row">
@@ -1638,7 +1638,10 @@ function bootstrap() {
         map.panTo([pos.lat, pos.lng], { animate: true, duration: 0.45 });
       }
       if (!simActive) {
-        processPositionMatch(pos.lat, pos.lng, pos.speedKmh);
+        const gpsAccurateEnough = typeof pos.accuracy !== 'number' || pos.accuracy <= 45;
+        if (gpsAccurateEnough) {
+          processPositionMatch(pos.lat, pos.lng, pos.speedKmh);
+        }
       }
     },
     onHeading: (deg) => updateCompass(deg),

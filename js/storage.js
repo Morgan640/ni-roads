@@ -4,7 +4,7 @@
  * achievements, streaks, XP, and user settings to localStorage.
  */
 
-const STORAGE_KEY = 'ballymena_roads_state_v2';
+const STORAGE_KEY = 'ballymena_roads_state_v3';
 
 export const DEFAULT_SETTINGS = {
   soundEnabled: true,
@@ -13,8 +13,8 @@ export const DEFAULT_SETTINGS = {
   weatherEffects: true,
   weatherOverride: 'live', // 'live' | 'clear' | 'drizzle' | 'rain' | 'heavy_rain' | 'thunder' | 'snow' | 'fog'
   fogOpacity: 0.62,
-  revealRadiusMeters: 90,   // Street-level reveal halo around character
-  gpsToleranceMeters: 30,   // Wiggle room for walking on a pavement / slight GPS drift
+  revealRadiusMeters: 75,   // Street-level reveal halo around character
+  gpsToleranceMeters: 12,   // Tight pavement wiggle room (~12m) so parallel roads don't trigger
   completionThreshold: 0.9, // 90% travelled completes the road
   roadColor: '#ef4444',
   units: 'km',              // 'km' | 'mi'

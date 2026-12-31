@@ -7,17 +7,18 @@
 
 import { classifyArea } from './data/ni-roads.js';
 
-const ROADS_CACHE_KEY = 'ballymena_osm_roads_v1';
+const ROADS_CACHE_KEY = 'ballymena_osm_roads_v2';
 const CACHE_MAX_AGE_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
 
 const OVERPASS_ENDPOINTS = [
-  'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter'
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass-api.de/api/interpreter'
 ];
 
-// Tight bbox: Ahoghill (west), Ballymena (center), Broughshane (east)
-const BBOX = '54.8350,-6.3850,54.8960,-6.1820';
+// Wide bbox covering ALL Ballymena estates (Ballee, Ballykeel, Dunclug, Harryville, Galgorm),
+// Broughshane & outskirts, and Ahoghill & outskirts (Gracehill, Cullybackey edge)
+const BBOX = '54.8250,-6.4050,54.9080,-6.1650';
 
 function haversineKm(a, b) {
   const R = 6371;
@@ -52,6 +53,7 @@ function pickCode(tags, category) {
   if (category === 'motorway') return 'M';
   if (category === 'primary' || category === 'secondary' || category === 'tertiary') return 'RD';
   if (category === 'pedestrian') return 'WK';
+  if (category === 'service') return 'LN';
   return 'ST';
 }
 
@@ -60,7 +62,7 @@ export function loadCachedRoads() {
     const raw = localStorage.getItem(ROADS_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.roads) || parsed.roads.length < 40) return null;
+    if (!parsed || !Array.isArray(parsed.roads) || parsed.roads.length < 100) return null;
     return parsed;
   } catch (_) {
     return null;
@@ -88,7 +90,8 @@ function processOverpassElements(elements) {
     const name = (tags.name || '').trim();
     if (!name) continue;
 
-    // Filter out tiny private driveways / footpaths if tagged oddly
+    // Skip private driveways & car park aisles, keep all named estate streets & lanes
+    if (tags.service === 'parking_aisle' || tags.service === 'driveway') continue;
     if (tags.access === 'private' && tags.highway === 'service') continue;
 
     const coords = el.geometry.map((pt) => [
@@ -96,7 +99,6 @@ function processOverpassElements(elements) {
       Number(pt.lon.toFixed(5))
     ]);
 
-    // Classify road by its midpoint
     const mid = coords[Math.floor(coords.length / 2)];
     const area = classifyArea(mid[0], mid[1]);
     const key = `${area}::${name.toLowerCase()}`;
@@ -119,18 +121,15 @@ function processOverpassElements(elements) {
     for (let i = 0; i < coords.length - 1; i++) {
       group.lengthKm += haversineKm(coords[i], coords[i + 1]);
     }
-    // Keep highest-priority ref/code if present
-    if (tags.ref && group.code === 'ST') {
+    if (tags.ref && (group.code === 'ST' || group.code === 'LN')) {
       group.code = pickCode(tags, group.category);
     }
   }
 
-  // Finalize each road with flattened coords preview + segments array
   const roads = [];
   for (const g of groups.values()) {
-    if (g.lengthKm < 0.025) continue; // skip <25m stub fragments
+    if (g.lengthKm < 0.02) continue;
     g.lengthKm = Number(g.lengthKm.toFixed(2));
-    // Primary coords for bounding box / simple fallback = longest segment
     g.coords = g.segments.reduce((best, seg) => (seg.length > best.length ? seg : best), g.segments[0]);
     roads.push(g);
   }
@@ -139,56 +138,56 @@ function processOverpassElements(elements) {
   return roads;
 }
 
+async function fetchFromEndpoint(endpoint, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+      body,
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const roads = processOverpassElements(json.elements || []);
+    if (roads.length < 100) throw new Error('Too few roads returned');
+    return roads;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Fetch ALL named roads in Ballymena, Broughshane & Ahoghill from Overpass API.
+ * Fetch ALL named roads & housing estate streets in Ballymena, Broughshane & Ahoghill.
+ * Races all Overpass mirrors in parallel so the fastest one wins immediately.
  */
 export async function fetchAllLocalRoads(onStatus) {
   const query = `
 [out:json][timeout:35];
 (
-  way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian)$"]["name"](${BBOX});
+  way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian|service)$"]["name"](${BBOX});
 );
 out geom;
 `.trim();
 
   const body = `data=${encodeURIComponent(query)}`;
+  onStatus?.('Loading all Ballymena, Broughshane & Ahoghill streets…');
 
-  for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++) {
-    const endpoint = OVERPASS_ENDPOINTS[i];
+  try {
+    const roads = await Promise.any(OVERPASS_ENDPOINTS.map((ep) => fetchFromEndpoint(ep, body)));
     try {
-      onStatus?.(`Loading all streets from OpenStreetMap… (${i + 1}/${OVERPASS_ENDPOINTS.length})`);
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 32000);
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body,
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      const roads = processOverpassElements(json.elements || []);
-      if (roads.length >= 40) {
-        try {
-          localStorage.setItem(ROADS_CACHE_KEY, JSON.stringify({
-            timestamp: Date.now(),
-            count: roads.length,
-            roads
-          }));
-        } catch (_) {
-          // If localStorage is full on older mobile browsers, still return live roads
-        }
-        return roads;
-      }
-    } catch (err) {
-      console.warn(`Overpass endpoint failed (${endpoint}):`, err.message);
-    }
+      localStorage.setItem(ROADS_CACHE_KEY, JSON.stringify({
+        timestamp: Date.now(),
+        count: roads.length,
+        roads
+      }));
+    } catch (_) {}
+    return roads;
+  } catch (err) {
+    console.warn('All Overpass mirrors failed:', err);
+    return null;
   }
-
-  return null;
 }
 
 /**
