@@ -1,0 +1,25 @@
+{
+  "name": "NI Roads — Northern Ireland Road Explorer",
+  "short_name": "NI Roads",
+  "description": "Explore every road in Northern Ireland with a Fog of War map, red travelled road highlights, audio completion chimes, compass, live weather overlay, achievements, and upside-down battery saver.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0e1116",
+  "theme_color": "#14181f",
+  "icons": [
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
