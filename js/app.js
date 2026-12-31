@@ -127,10 +127,9 @@ function initMap() {
     preferCanvas: true
   });
 
-  // Rich Voyager map so cleared areas burst into color against the grey fog
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    subdomains: 'abcd',
+  // Free OpenStreetMap tiles (no API key required) so cleared areas show rich NI roads & terrain
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19
   }).addTo(map);
 
